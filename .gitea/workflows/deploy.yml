@@ -1,0 +1,36 @@
+name: Deploy TradingInvest
+
+on:
+  push:
+    branches: [main, master]
+
+jobs:
+  deploy:
+    runs-on: linux
+    steps:
+      - name: Sync to runtime directory (NFS)
+        run: |
+          cd /home/brownjeon/NFS/homes/brownjeon/project/TradingInvest
+          git fetch origin
+          git reset --hard origin/${{ github.ref_name }}
+          git clean -fdx -e .env -e node_modules -e .next
+
+      - name: Install dependencies
+        working-directory: /home/brownjeon/NFS/homes/brownjeon/project/TradingInvest
+        run: npm ci --no-audit --no-fund
+
+      - name: Type check
+        working-directory: /home/brownjeon/NFS/homes/brownjeon/project/TradingInvest
+        run: npm run typecheck
+
+      - name: Build
+        working-directory: /home/brownjeon/NFS/homes/brownjeon/project/TradingInvest
+        run: npm run build
+
+      - name: Reload PM2
+        run: pm2 reload tradinginvest --update-env
+
+      - name: Health check
+        run: |
+          sleep 5
+          curl -fsS http://127.0.0.1:3002/api/health || (pm2 logs tradinginvest --lines 30 --nostream && exit 1)
