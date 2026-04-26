@@ -14,16 +14,14 @@ jobs:
           git fetch origin
           git reset --hard origin/${{ github.ref_name }}
           git clean -fdx -e .env -e node_modules -e .next
+          # stale 타입 디렉토리 제거 — 삭제된 라우트가 .next/types에 남아있으면 빌드 실패
+          rm -rf .next/types
 
       - name: Install dependencies
         working-directory: /home/brownjeon/NFS/homes/brownjeon/project/TradingInvest
         run: npm ci --no-audit --no-fund
 
-      - name: Type check
-        working-directory: /home/brownjeon/NFS/homes/brownjeon/project/TradingInvest
-        run: npm run typecheck
-
-      - name: Build
+      - name: Build (includes typecheck)
         working-directory: /home/brownjeon/NFS/homes/brownjeon/project/TradingInvest
         run: npm run build
 
