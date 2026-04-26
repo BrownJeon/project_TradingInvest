@@ -84,7 +84,10 @@ export async function GET() {
     },
     exchanges: {
       coinone: {
-        configured: !!(process.env.COINONE_ACCESS_TOKEN && process.env.COINONE_SECRET_KEY),
+        configured: !!(
+          (await import('@/lib/credentials')).getCredentialSync('COINONE_ACCESS_TOKEN') &&
+          (await import('@/lib/credentials')).getCredentialSync('COINONE_SECRET_KEY')
+        ) || !!(process.env.COINONE_ACCESS_TOKEN && process.env.COINONE_SECRET_KEY),
       },
     },
   });

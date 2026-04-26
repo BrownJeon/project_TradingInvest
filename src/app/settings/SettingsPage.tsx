@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fmtNum } from '@/lib/format';
 import { LlmProviderSection } from './LlmProviderSection';
+import { ExchangeAccountSection } from './ExchangeAccountSection';
+import { NotifyChannelSection } from './NotifyChannelSection';
 
 interface StrategyItem {
   id: string;
@@ -413,32 +415,27 @@ export function SettingsPage() {
       <SectionHeader title="AI 제공자 (LLM)" />
       <LlmProviderSection />
 
-      {/* Exchange — Coinone */}
+      {/* 거래소 계정 (등록·수정 통합 카드) */}
       <SectionHeader title="거래소 계정" />
-      <div style={{ background: 'var(--bg2)', borderRadius: 12, border: '1px solid var(--border)', overflow: 'hidden' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
-          <div>
-            <div style={{ fontSize: 14, fontWeight: 600 }}>코인원 (Coinone)</div>
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>암호화폐 실매매</div>
-          </div>
-          <StatusBadge ok={exchanges?.coinone.configured ?? false} labelOk="연결됨" labelNo="미설정" />
+      <ExchangeAccountSection />
+      {(safety?.orderMaxCoinoneKRW != null || safety?.dailyOrderMaxCoinoneKRW != null) && (
+        <div style={{ background: 'var(--bg2)', borderRadius: 12, border: '1px solid var(--border)', overflow: 'hidden' }}>
+          {safety?.orderMaxCoinoneKRW != null && (
+            <InfoRow label="1회 한도 (Coinone 전용)" sub="ORDER_MAX_COINONE_KRW" value={`₩${fmtNum(safety.orderMaxCoinoneKRW)}`} />
+          )}
+          {safety?.dailyOrderMaxCoinoneKRW != null && (
+            <InfoRow label="일일 한도 (Coinone 전용)" sub="DAILY_ORDER_MAX_COINONE_KRW" value={`₩${fmtNum(safety.dailyOrderMaxCoinoneKRW)}`} />
+          )}
         </div>
-        {(safety?.orderMaxCoinoneKRW != null || safety?.dailyOrderMaxCoinoneKRW != null) && (
-          <>
-            {safety?.orderMaxCoinoneKRW != null && (
-              <InfoRow label="1회 한도 (Coinone 전용)" sub="ORDER_MAX_COINONE_KRW" value={`₩${fmtNum(safety.orderMaxCoinoneKRW)}`} />
-            )}
-            {safety?.dailyOrderMaxCoinoneKRW != null && (
-              <InfoRow label="일일 한도 (Coinone 전용)" sub="DAILY_ORDER_MAX_COINONE_KRW" value={`₩${fmtNum(safety.dailyOrderMaxCoinoneKRW)}`} />
-            )}
-          </>
-        )}
+      )}
 
-      </div>
+      {/* 알람 (채널 선택 + 연동 정보) */}
+      <SectionHeader title="알람" />
+      <NotifyChannelSection />
 
       <div style={{ background: 'var(--bg2)', borderRadius: 12, padding: 14, border: '1px solid var(--border)', fontSize: 12, color: 'var(--muted)', lineHeight: 1.7 }}>
         실거래여부 / KILL_SWITCH / 주문 한도는 DB에 저장되어 서버 재시작 없이 즉시 반영됩니다.
-        거래소 API 키는 .env에서 관리 (변경 시 재시작 필요).
+        거래소 API 키·알람 자격은 위 카드에서 등록·수정 시 평문으로 DB에 저장되며 즉시 반영됩니다.
       </div>
 
       <div style={{ height: 16 }} />

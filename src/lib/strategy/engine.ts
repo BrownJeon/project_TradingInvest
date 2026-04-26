@@ -18,7 +18,8 @@ import {
   type SkipCategory,
 } from '@/lib/strategy/ai-filter';
 import { prefilterCandidate } from '@/lib/strategy/ai-prefilter';
-import { buildRegimeBucket, lookupRecentSkip } from '@/lib/strategy/ai-dedup';
+import { buildRegimeBucket, lookupRecentSkip, getRegimePerformance } from '@/lib/strategy/ai-dedup';
+import { fetchCryptoMacro } from '@/lib/strategy/macro-crypto';
 import { refreshUniverse, getUniverseSymbols } from '@/lib/strategy/universe';
 import type { Candle, Ticker } from '@/lib/exchanges/types';
 import type { StrategyMeta } from './rules/types';
@@ -57,19 +58,122 @@ type ActiveStrategy = { id: string; meta: StrategyMeta };
 type Candidate = SignalInput & { strategyId: string };
 
 
-async function getHeldAmounts(): Promise<Map<string, number>> {
+interface HeldEntry {
+  qty: number;
+  avgPrice?: number;
+}
+
+/**
+ * 자체 체결 이력(executions)에서 현재 보유수량에 대응하는 LIFO 가중평균 매수가 산출.
+ *  - status 필터로 dry_run/cancelled/rejected 제외 — 실제 체결분만 사용
+ *  - LIFO: 가장 최근 매수 lot부터 역방향으로 누적, 보유수량(heldQty) 도달 시점까지의 가중평균
+ *  - 외부 입금/이전 보유분이 섞여 있어 누적 매수 < 보유수량이면 합산만큼만 평균 (부분 cost basis)
+ *  - heldQty 0이거나 매수 이력 없으면 undefined
+ */
+// 1분 in-memory 캐시 — 동일 보유 구성에 대해 매 cron tick 중복 SQL 방지
+const AVG_PRICE_CACHE_TTL_MS = 60 * 1000;
+let avgPriceCache: { keyHash: string; value: Map<string, number>; ts: number } | null = null;
+
+function hashHeldQtys(heldQtys: Map<string, number>): string {
+  // 보유 구성 변화(심볼·수량)를 추적하기 위해 정렬된 키-값으로 해시
+  const sorted = [...heldQtys.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  return sorted.map(([k, v]) => `${k}:${v.toFixed(8)}`).join('|');
+}
+
+export async function loadAvgBuyPricesPublic(heldQtys: Map<string, number>): Promise<Map<string, number>> {
+  const keyHash = hashHeldQtys(heldQtys);
+  const now = Date.now();
+  if (avgPriceCache && avgPriceCache.keyHash === keyHash && now - avgPriceCache.ts < AVG_PRICE_CACHE_TTL_MS) {
+    return new Map(avgPriceCache.value);
+  }
+  const fresh = await loadAvgBuyPrices(heldQtys);
+  avgPriceCache = { keyHash, value: new Map(fresh), ts: now };
+  return fresh;
+}
+
+/** 매수 lot 배열(시간 DESC 정렬)에서 보유수량만큼 LIFO로 가중평균 산출. 순수 함수 — 테스트 가능. */
+export function lifoAvgPrice(lots: Array<{ price: number; qty: number }>, heldQty: number): number | null {
+  if (heldQty <= 0) return null;
+  let accumQty = 0;
+  let costSum = 0;
+  for (const lot of lots) {
+    if (!Number.isFinite(lot.price) || lot.price <= 0 || !Number.isFinite(lot.qty) || lot.qty <= 0) continue;
+    const remaining = heldQty - accumQty;
+    if (remaining <= 1e-12) break;
+    const take = Math.min(lot.qty, remaining);
+    costSum += take * lot.price;
+    accumQty += take;
+  }
+  if (accumQty <= 0) return null;
+  return costSum / accumQty;
+}
+
+async function loadAvgBuyPrices(heldQtys: Map<string, number>): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  if (heldQtys.size === 0) return result;
+  try {
+    const pool = getPool();
+    const symbols = [...heldQtys.keys()];
+    const placeholders = symbols.map(() => '?').join(',');
+    // executions가 채워진 매수: 정밀한 체결가, executions가 없으면 orders.price/quantity로 fallback
+    // COALESCE로 둘 다 없는 경우 제외
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT o.symbol AS symbol,
+              CAST(COALESCE(e.price,    o.price)    AS DECIMAL(36,8))  AS price,
+              CAST(COALESCE(e.quantity, o.quantity) AS DECIMAL(36,18)) AS quantity,
+              COALESCE(e.executed_at, o.updated_at, o.created_at)      AS ts
+       FROM orders o
+       LEFT JOIN executions e ON e.order_id = o.id
+       WHERE o.side = 'buy'
+         AND o.status IN ('filled','partially_filled','accepted','executed')
+         AND o.symbol IN (${placeholders})
+       ORDER BY o.symbol ASC, ts DESC, o.id DESC`,
+      symbols,
+    );
+
+    // 심볼별 매수 lot 묶기 (이미 시간 DESC 정렬됨)
+    const lotsBySymbol = new Map<string, Array<{ price: number; qty: number }>>();
+    for (const r of rows) {
+      const sym = String(r.symbol);
+      const price = Number(r.price);
+      const qty = Number(r.quantity);
+      if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(qty) || qty <= 0) continue;
+      const list = lotsBySymbol.get(sym) ?? [];
+      list.push({ price, qty });
+      lotsBySymbol.set(sym, list);
+    }
+
+    // LIFO 누적: 보유수량만큼 가장 최근 매수부터 차감 (순수 함수 lifoAvgPrice)
+    for (const [sym, lots] of lotsBySymbol) {
+      const target = heldQtys.get(sym) ?? 0;
+      const avg = lifoAvgPrice(lots, target);
+      if (avg != null) result.set(sym, avg);
+    }
+  } catch { /* 빈 맵 fallback */ }
+  return result;
+}
+
+async function getHeldAmounts(): Promise<Map<string, HeldEntry>> {
   try {
     const [balances, tickers] = await Promise.all([
       coinone.getBalances(),
       getAllKrwTickers(),
     ]);
     const tradable = new Set(tickers.map(t => t.symbol));
-    const map = new Map<string, number>();
+    // 1단계: 현재 보유수량 산출
+    const heldQtys = new Map<string, number>();
     for (const b of balances) {
       if (b.currency === 'KRW') continue;
       const sym = `KRW-${b.currency}`;
       const qty = Number(b.free) + Number(b.locked);
-      if (qty > 0.00001 && tradable.has(sym)) map.set(sym, qty);
+      if (qty > 0.00001 && tradable.has(sym)) heldQtys.set(sym, qty);
+    }
+    // 2단계: 보유수량 기반 LIFO 평균가 (1분 캐시)
+    const avgPrices = await loadAvgBuyPricesPublic(heldQtys);
+    // 3단계: HeldEntry 합성
+    const map = new Map<string, HeldEntry>();
+    for (const [sym, qty] of heldQtys) {
+      map.set(sym, { qty, avgPrice: avgPrices.get(sym) });
     }
     return map;
   } catch {
@@ -79,7 +183,7 @@ async function getHeldAmounts(): Promise<Map<string, number>> {
 
 /** 거래대금 TOP 20 + 보유 종목 합산 */
 async function getEvalSymbols(
-  heldAmounts: Map<string, number>,
+  heldAmounts: Map<string, HeldEntry>,
 ): Promise<string[]> {
   const set = new Set<string>();
   const universalSymbols = await getUniverseSymbols();
@@ -96,6 +200,7 @@ interface CollectedContext {
   aiCandles: Candle[];
   recentTrades: RecentTrade[];
   heldQty?: number;
+  heldAvgPrice?: number;
   rawCandidateCount: number;
   error?: string;
 }
@@ -110,7 +215,7 @@ interface CollectedContext {
 async function collectCandidates(
   symbol: string,
   strategies: ActiveStrategy[],
-  heldAmounts: Map<string, number>,
+  heldAmounts: Map<string, HeldEntry>,
   amountKRW: number,
   style: StyleConfig,
 ): Promise<CollectedContext | null> {
@@ -170,7 +275,8 @@ async function collectCandidates(
       if (sig.side === 'buy' && hasRecentSell) continue;
 
       if (sig.side === 'sell') {
-        const heldQty = heldAmounts.get(symbol)!;
+        const entry = heldAmounts.get(symbol)!;
+        const heldQty = entry.qty;
         const heldValue = Math.round(heldQty * (ticker.price ?? 0));
         if (heldValue < sig.amountKRW) continue;
         candidates.push({ ...sig, strategyId: id, quantity: heldQty, amountKRW: heldValue });
@@ -180,10 +286,13 @@ async function collectCandidates(
     }
   }
 
+  const heldEntry = heldAmounts.get(symbol);
+
   if (candidates.length === 0) {
     return {
       symbol, ticker, candidates: [], summary: null, aiCandles: [],
-      recentTrades: [], heldQty: heldAmounts.get(symbol), rawCandidateCount: 0,
+      recentTrades: [], heldQty: heldEntry?.qty, heldAvgPrice: heldEntry?.avgPrice,
+      rawCandidateCount: 0,
     };
   }
 
@@ -193,7 +302,8 @@ async function collectCandidates(
 
   return {
     symbol, ticker, candidates, summary, aiCandles, recentTrades,
-    heldQty: heldAmounts.get(symbol), rawCandidateCount: candidates.length,
+    heldQty: heldEntry?.qty, heldAvgPrice: heldEntry?.avgPrice,
+    rawCandidateCount: candidates.length,
   };
 }
 
@@ -332,7 +442,7 @@ async function insertSkipAuditPool(
 async function applyFilters(
   ctx: CollectedContext,
   analystStyle: AnalystStyle,
-  heldAmounts: Map<string, number>,
+  heldAmounts: Map<string, HeldEntry>,
 ): Promise<{ needsAi: Candidate[]; regimeBucket: string | null }> {
   const pool = getPool();
   const { symbol, candidates, summary, aiCandles, ticker } = ctx;
@@ -449,7 +559,21 @@ async function buildMarketContext(contexts: CollectedContext[]): Promise<MarketC
     // ignore
   }
 
-  return { btc3hChangePct, btc3hVolRatio, avgVolumeRatio, highVolCount, recentExecutedBuys, recentExecutedSells };
+  // 코인 거시 지표 (BTC 24h + 도미넌스 + F&G + USD/KRW) — 5분 캐시, 실패 시 null fallback
+  let macro: Awaited<ReturnType<typeof fetchCryptoMacro>> = {
+    btc24hChangePct: null, btcDominancePct: null, fearGreedIndex: null, fearGreedLabel: null, usdKrwChangePct: null,
+  };
+  try { macro = await fetchCryptoMacro(); } catch { /* keep nulls */ }
+
+  return {
+    btc3hChangePct, btc3hVolRatio, avgVolumeRatio, highVolCount,
+    recentExecutedBuys, recentExecutedSells,
+    btc24hChangePct: macro.btc24hChangePct,
+    btcDominancePct: macro.btcDominancePct,
+    fearGreedIndex: macro.fearGreedIndex,
+    fearGreedLabel: macro.fearGreedLabel,
+    usdKrwChangePct: macro.usdKrwChangePct,
+  };
 }
 
 /** 배치 AI 결과를 각 context에 적용 — createSignal 또는 ai_skipped insert. */
@@ -515,7 +639,7 @@ async function fallbackPerSymbol(
   needsAiMap: Map<string, { ctx: CollectedContext; needsAi: Candidate[]; regimeBucket: string | null }>,
   style: StyleConfig,
   analystStyle: AnalystStyle,
-  heldAmounts: Map<string, number>,
+  heldAmounts: Map<string, HeldEntry>,
   results: Map<string, EvalResult>,
   reason: string,
 ): Promise<void> {
@@ -679,12 +803,16 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
     const batchInputs: BatchSymbolInput[] = [];
     for (const [, entry] of needsAiMap) {
       if (!entry.ctx.summary) continue; // summary 없으면 배치 입력 불가 → fallback 경로로
+      // regime 누적 성과 조회 (5건 미만이면 null — 프롬프트 미주입)
+      const regimeStats = entry.regimeBucket ? await getRegimePerformance(entry.regimeBucket, 30) : null;
       batchInputs.push({
         symbol: entry.ctx.symbol,
         candidates: entry.needsAi,
         summary: entry.ctx.summary,
         recentTrades: entry.ctx.recentTrades,
         heldQty: entry.ctx.heldQty,
+        heldAvgPrice: entry.ctx.heldAvgPrice,
+        regimeStats,
       });
     }
 

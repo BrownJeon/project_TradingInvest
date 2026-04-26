@@ -48,6 +48,8 @@ export interface Balance {
   currency: string;
   free: number;
   locked: number;
+  /** 매입평단가 (자체 DB 체결 이력에서 산출, 외부 입금분은 undefined) */
+  avgPrice?: number;
 }
 
 export interface Candle {

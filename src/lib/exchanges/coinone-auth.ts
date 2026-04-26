@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
+import { getCredential } from '@/lib/credentials';
 
 export function generateNonce(): string {
   return randomUUID();
@@ -9,9 +10,11 @@ export interface SignedRequest {
   body: string;
 }
 
-export function buildSignedRequest(payload: Record<string, unknown>): SignedRequest {
-  const accessToken = process.env.COINONE_ACCESS_TOKEN;
-  const secretKey = process.env.COINONE_SECRET_KEY;
+export async function buildSignedRequest(payload: Record<string, unknown>): Promise<SignedRequest> {
+  const [accessToken, secretKey] = await Promise.all([
+    getCredential('COINONE_ACCESS_TOKEN'),
+    getCredential('COINONE_SECRET_KEY'),
+  ]);
   if (!accessToken || !secretKey) {
     throw new Error('COINONE_ACCESS_TOKEN / COINONE_SECRET_KEY 미설정');
   }

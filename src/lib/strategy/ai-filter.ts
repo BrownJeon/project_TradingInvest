@@ -303,7 +303,7 @@ ${outputSpec}`;
 }
 
 // LLM 호출은 src/lib/llm/provider.ts 의 runLlm() 사용.
-// claude CLI / Ollama 분기, 큐, 재시도 모두 거기서 처리.
+// claude CLI / 외부 LLM API 분기, 큐, 재시도 모두 거기서 처리.
 
 function parseResult(raw: string): AiSelectResult {
   let parsed: Record<string, unknown> | null = null;
@@ -374,6 +374,10 @@ export interface BatchSymbolInput {
   summary: MarketSummary;
   recentTrades: RecentTrade[];
   heldQty?: number;
+  /** 매입평단가 (보유 코인만, 자체 체결 이력 기반) */
+  heldAvgPrice?: number;
+  /** 동일 regime bucket의 과거 30일 누적 성과 */
+  regimeStats?: { count: number; winRate: number; avgEvPct: number } | null;
 }
 
 export interface BatchDecision {
@@ -399,6 +403,15 @@ export interface MarketContext {
   recentExecutedSells?: number;
   avgVolumeRatio?: number | null;
   highVolCount?: number;
+  /** BTC 24h 변화율 (%) */
+  btc24hChangePct?: number | null;
+  /** BTC 도미넌스 (전체 코인 시총 대비, %) */
+  btcDominancePct?: number | null;
+  /** Fear & Greed Index 0~100 + 라벨 */
+  fearGreedIndex?: number | null;
+  fearGreedLabel?: string | null;
+  /** USD/KRW 24h 변화율 (%) */
+  usdKrwChangePct?: number | null;
 }
 
 function buildSymbolBlock(idx: number, input: BatchSymbolInput): string {
@@ -418,7 +431,23 @@ function buildSymbolBlock(idx: number, input: BatchSymbolInput): string {
       ? s.ema20 > s.ema60 * 1.002 ? '상승' : s.ema20 < s.ema60 * 0.998 ? '하락' : '횡보'
       : 'N/A';
   const isMajor = ['KRW-BTC', 'KRW-ETH'].includes(input.symbol);
-  const held = input.heldQty && input.heldQty > 0 ? `보유 ${input.heldQty}` : '미보유';
+
+  // 보유 컨텍스트 — 진입가 대비 미실현 손익률 노출
+  let held = '미보유';
+  if (input.heldQty && input.heldQty > 0) {
+    if (input.heldAvgPrice && input.heldAvgPrice > 0 && s.currentPrice > 0) {
+      const pnlPct = ((s.currentPrice - input.heldAvgPrice) / input.heldAvgPrice) * 100;
+      const sign = pnlPct >= 0 ? '+' : '';
+      held = `보유 ${input.heldQty} @진입 ₩${Math.round(input.heldAvgPrice).toLocaleString('ko-KR')} (평가 ${sign}${pnlPct.toFixed(2)}%)`;
+    } else {
+      held = `보유 ${input.heldQty}`;
+    }
+  }
+
+  // 동일 regime 과거 성과 (5건 이상일 때만)
+  const regimeLine = input.regimeStats && input.regimeStats.count >= 5
+    ? `\n- 과거 동일 regime (30일): ${input.regimeStats.count}건 승률 ${(input.regimeStats.winRate * 100).toFixed(0)}% / 평균 EV ${input.regimeStats.avgEvPct >= 0 ? '+' : ''}${input.regimeStats.avgEvPct.toFixed(2)}%`
+    : '';
 
   const candidateList = input.candidates.map((c, i) =>
     `    [${i}] ${c.strategyId} | ${c.side === 'buy' ? 'BUY' : 'SELL'} | ₩${Math.round(c.amountKRW).toLocaleString('ko-KR')} | ${c.reasoning ?? ''}`,
@@ -437,7 +466,7 @@ function buildSymbolBlock(idx: number, input: BatchSymbolInput): string {
 - 시세: ${s.currentPrice.toLocaleString('ko-KR')}원 (24h ${fmt(s.high24h)}~${fmt(s.low24h)})
 - 지표: RSI ${fmt(s.rsi14, 1)} | EMA20=${fmt(s.ema20)} EMA60=${fmt(s.ema60)} | MACD ${fmt(s.macd, 1)}/${fmt(s.macdSignal, 1)}/${fmt(s.macdHistogram, 1)} | BB ${fmt(s.bbUpper)}/${fmt(s.bbMiddle)}/${fmt(s.bbLower)}
 - 5봉: ${ohlcv}
-- 최근 2h: ${tradesTxt}
+- 최근 2h: ${tradesTxt}${regimeLine}
 - 후보 (${input.candidates.length}개):
 ${candidateList}`;
 }
@@ -492,9 +521,20 @@ EV_sell = P_drop × R_drop − (1 − P_drop) × R_continue − 0.1
 
   const judgmentCriteria = `${buyCriteria}\n\n${sellCriteria}`;
 
+  // 코인 거시 — BTC 추세, 도미넌스, F&G, 환율 (있는 것만)
+  const macroParts: string[] = [];
+  if (marketContext.btc24hChangePct != null) macroParts.push(`BTC 24h ${marketContext.btc24hChangePct >= 0 ? '+' : ''}${marketContext.btc24hChangePct.toFixed(2)}%`);
+  if (marketContext.btcDominancePct != null) macroParts.push(`도미넌스 ${marketContext.btcDominancePct.toFixed(1)}%`);
+  if (marketContext.fearGreedIndex != null) {
+    const lbl = marketContext.fearGreedLabel ?? '';
+    macroParts.push(`F&G ${marketContext.fearGreedIndex}${lbl ? `(${lbl})` : ''}`);
+  }
+  if (marketContext.usdKrwChangePct != null) macroParts.push(`USD/KRW ${marketContext.usdKrwChangePct >= 0 ? '+' : ''}${marketContext.usdKrwChangePct.toFixed(2)}%`);
+  const macroLine = macroParts.length > 0 ? `\n- 거시: ${macroParts.join(' / ')}` : '';
+
   const marketView = `- BTC 3h 변화: ${marketContext.btc3hChangePct != null ? `${marketContext.btc3hChangePct > 0 ? '+' : ''}${marketContext.btc3hChangePct.toFixed(2)}%` : 'N/A'} | BTC 3h 거래량: ${marketContext.btc3hVolRatio != null ? `${marketContext.btc3hVolRatio.toFixed(2)}x` : 'N/A'}
 - Universe 평균 거래량비: ${marketContext.avgVolumeRatio != null ? `${marketContext.avgVolumeRatio.toFixed(2)}x` : 'N/A'} | 고변동(ATR≥5%) 종목 수: ${marketContext.highVolCount ?? 0}
-- 최근 3h 체결: 매수 ${marketContext.recentExecutedBuys ?? 0}건, 매도 ${marketContext.recentExecutedSells ?? 0}건`;
+- 최근 3h 체결: 매수 ${marketContext.recentExecutedBuys ?? 0}건, 매도 ${marketContext.recentExecutedSells ?? 0}건${macroLine}`;
 
   const symbolBlocks = inputs.map((input, idx) => buildSymbolBlock(idx, input)).join('\n\n');
 

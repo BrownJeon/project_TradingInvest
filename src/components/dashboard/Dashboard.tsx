@@ -49,6 +49,8 @@ interface PortfolioHolding {
   open24h_krw: number;
   change_24h_pct: number | null;
   is_cash: boolean;
+  entry_price?: number | null;
+  pnl_pct?: number | null;
 }
 
 interface PortfolioData {
@@ -660,11 +662,17 @@ function HoldingRow({
         </div>
         <div className="num" style={{ color: 'var(--muted)', fontSize: 11, marginTop: 2 }}>
           {h.is_cash ? fmtNum(h.qty) + ' KRW' : fmtNum(h.qty, 6) + ' ' + h.currency}
+          {!h.is_cash && h.entry_price != null && h.entry_price > 0 && (
+            <span style={{ marginLeft: 6, opacity: 0.7 }}>
+              · 진입 ₩{fmtNum(Math.round(h.entry_price))}
+            </span>
+          )}
         </div>
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
         <div className="num" style={{ fontSize: 14, fontWeight: 600 }}>{fmtNum(h.value_krw)}</div>
-        {!h.is_cash && h.change_24h_pct !== null && <PnlChip value={h.change_24h_pct} />}
+        {!h.is_cash && h.pnl_pct != null && <PnlChip value={h.pnl_pct} />}
+        {!h.is_cash && h.pnl_pct == null && h.change_24h_pct !== null && <PnlChip value={h.change_24h_pct} />}
       </div>
     </div>
   );

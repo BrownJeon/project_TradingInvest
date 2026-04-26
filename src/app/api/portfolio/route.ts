@@ -15,6 +15,10 @@ interface HoldingView {
   open24h_krw: number;
   change_24h_pct: number | null;
   is_cash: boolean;
+  /** 매입평단가 (자체 LIFO 누적, 외부 입금분은 null) */
+  entry_price: number | null;
+  /** 진입가 대비 미실현 손익률 (%, entry_price 있을 때만) */
+  pnl_pct: number | null;
 }
 
 async function saveSnapshot(totalKRW: number, holdings: HoldingView[]): Promise<void> {
@@ -22,6 +26,7 @@ async function saveSnapshot(totalKRW: number, holdings: HoldingView[]): Promise<
     const pool = getPool();
     const positions = holdings.map((h) => ({
       currency: h.currency, qty: h.qty, price: h.price, value_krw: h.value_krw,
+      avg_price: h.entry_price, pnl_pct: h.pnl_pct,
     }));
     await pool.query(
       'INSERT INTO portfolio_snapshots (ts, total_krw, positions, source) VALUES (?, ?, ?, ?)',
@@ -63,6 +68,15 @@ export async function GET() {
       if (r.status === 'fulfilled') tickerMap.set(coinBalances[i].currency, r.value);
     });
 
+    // 보유 코인의 LIFO 평균 매수가 (자체 체결 이력 기반, 외부 입금분은 null)
+    const heldQtys = new Map<string, number>();
+    for (const b of coinBalances) {
+      const qty = Number(b.free) + Number(b.locked);
+      if (qty > 0) heldQtys.set(`KRW-${b.currency}`, qty);
+    }
+    const { loadAvgBuyPricesPublic } = await import('@/lib/strategy/engine');
+    const avgPriceMap = await loadAvgBuyPricesPublic(heldQtys);
+
     const holdings: HoldingView[] = balances.map((b) => {
       const qty = b.free + b.locked;
       if (b.currency === 'KRW') {
@@ -70,6 +84,7 @@ export async function GET() {
           currency: 'KRW', symbol: null, qty,
           price: 1, value_krw: qty, open24h_krw: qty,
           change_24h_pct: 0, is_cash: true,
+          entry_price: null, pnl_pct: null,
         };
       }
       const t = tickerMap.get(b.currency);
@@ -78,9 +93,14 @@ export async function GET() {
       const value_krw = qty * price;
       const open24h_krw = qty * open;
       const change_24h_pct = open > 0 ? ((price - open) / open) * 100 : null;
+      const entry_price = avgPriceMap.get(`KRW-${b.currency}`) ?? null;
+      const pnl_pct = entry_price != null && entry_price > 0 && price > 0
+        ? ((price - entry_price) / entry_price) * 100
+        : null;
       return {
         currency: b.currency, symbol: `KRW-${b.currency}`, qty,
         price, value_krw, open24h_krw, change_24h_pct, is_cash: false,
+        entry_price, pnl_pct,
       };
     });
 

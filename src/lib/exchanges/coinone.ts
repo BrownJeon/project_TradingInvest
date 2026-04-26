@@ -70,7 +70,7 @@ export const coinone: ExchangeClient = {
   },
 
   async getBalances(): Promise<Balance[]> {
-    const { headers, body } = buildSignedRequest({});
+    const { headers, body } = await buildSignedRequest({});
     const res = await fetch(`${COINONE_BASE}/v2.1/account/balance/all`, { method: 'POST', headers, body });
     if (!res.ok) throw new Error(`coinone balances ${res.status}`);
     const json = (await res.json()) as {
@@ -117,7 +117,7 @@ export const coinone: ExchangeClient = {
     }
     if (req.clientOrderId) payload.user_order_id = req.clientOrderId;
 
-    const { headers, body } = buildSignedRequest(payload);
+    const { headers, body } = await buildSignedRequest(payload);
     const res = await fetch(`${COINONE_BASE}/v2.1/order`, { method: 'POST', headers, body });
     const raw = (await res.json().catch(() => ({}))) as {
       result?: string;
@@ -137,7 +137,7 @@ export const coinone: ExchangeClient = {
 
   async cancelOrder(req: CancelRequest): Promise<OrderResult> {
     const { quote, target } = splitSymbol(req.symbol);
-    const { headers, body } = buildSignedRequest({
+    const { headers, body } = await buildSignedRequest({
       order_id: req.exchangeOrderId,
       quote_currency: quote.toUpperCase(),
       target_currency: target.toUpperCase(),
@@ -195,7 +195,7 @@ export async function getActiveOrders(symbol?: string): Promise<CoinoneActiveOrd
     payload.quote_currency = quote;
     payload.target_currency = target;
   }
-  const { headers, body } = buildSignedRequest(payload);
+  const { headers, body } = await buildSignedRequest(payload);
   const res = await fetch(`${COINONE_BASE}/v2.1/order/active_orders`, { method: 'POST', headers, body });
   if (!res.ok) throw new Error(`coinone active_orders ${res.status}`);
   const json = (await res.json()) as { result?: string; active_orders?: CoinoneActiveOrder[] };
@@ -211,7 +211,7 @@ export async function getCompletedOrders(
   size = 50,
 ): Promise<CoinoneCompletedOrder[]> {
   const [quote, target] = symbol.split('-');
-  const { headers, body } = buildSignedRequest({
+  const { headers, body } = await buildSignedRequest({
     quote_currency: quote,
     target_currency: target,
     from_ts: fromTs,
