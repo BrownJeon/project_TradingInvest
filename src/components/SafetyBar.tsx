@@ -35,7 +35,7 @@ export function SafetyBar() {
 
   const warnings: string[] = [];
   if (health) {
-    if (!health.safety.dryRun) warnings.push('DRY_RUN OFF');
+    if (!health.safety.dryRun) warnings.push('실거래 ON');
     if (health.safety.killSwitch) warnings.push('KILL ON');
   }
   const dotBg     = warnings.length === 0 ? 'var(--ok)' : warnings.length >= 2 ? 'var(--danger)' : 'var(--warn)';
@@ -45,7 +45,7 @@ export function SafetyBar() {
   if (error) summary = `health error: ${error}`;
   else if (health) {
     summary = warnings.length === 0
-      ? `정상 · DRY_RUN ${health.safety.dryRun ? 'ON' : 'OFF'} · KILL ${health.safety.killSwitch ? 'ON' : 'OFF'} · BL ${health.safety.blockedSymbols.length}`
+      ? `정상 · 실거래 ${health.safety.dryRun ? 'OFF' : 'ON'} · KILL ${health.safety.killSwitch ? 'ON' : 'OFF'} · BL ${health.safety.blockedSymbols.length}`
       : warnings.join(' · ');
   }
 
@@ -92,7 +92,7 @@ export function SafetyBar() {
         <div style={{ display: 'flex', gap: 6, padding: '10px 12px 6px', overflowX: 'auto' }}>
           {health ? (
             <>
-              <SafetyChip label="DRY_RUN" value={health.safety.dryRun ? 'ON' : 'OFF'} ok={health.safety.dryRun} />
+              <SafetyChip label="실거래" value={health.safety.dryRun ? 'OFF' : 'ON'} ok={health.safety.dryRun} />
               <SafetyChip label="KILL" value={health.safety.killSwitch ? 'ON' : 'OFF'} ok={!health.safety.killSwitch} />
               <SafetyChip label="ORDER_MAX" value={fmtNum(health.safety.orderMaxKRW)} />
               <SafetyChip label="DAILY_MAX" value={fmtNum(health.safety.dailyOrderMaxKRW)} />
@@ -109,7 +109,7 @@ export function SafetyBar() {
           <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 8 }}>
             비상 청산 — 진행 중인 주문 전체 취소
             {health?.safety.dryRun && (
-              <span style={{ marginLeft: 6, color: '#555' }}>(DRY_RUN: 실거래소 미호출)</span>
+              <span style={{ marginLeft: 6, color: '#555' }}>(모의 주문 모드: 실거래소 미호출)</span>
             )}
           </div>
 

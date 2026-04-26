@@ -16,7 +16,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'strategy-history', label: '분석 이력'  },
   { id: 'orders',           label: '거래 이력'  },
   { id: 'audit',            label: '거래 로그'  },
-  { id: 'volatility',       label: '변동폭'     },
+  { id: 'volatility',       label: '급락 감시'  },
   { id: 'missed',           label: '놓친 기회'  },
   { id: 'strategy',         label: '전략 성과'  },
 ];

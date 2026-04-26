@@ -70,6 +70,24 @@ export async function refreshUniverse(force = false): Promise<{ refreshed: boole
   const aliveSet = new Set(liveness.filter(x => x.alive).map(x => x.symbol));
   const top20 = candidates.filter(t => aliveSet.has(t.symbol)).slice(0, UNIVERSE_TOP_N);
 
+  // 적응형 interval 측정 — top20에 대해 30m봉 30개로 ATR(14) 계산 후 upsert
+  try {
+    const { atr } = await import('./indicators/atr');
+    const { upsertSymbolVolatility } = await import('./adaptive-interval');
+    await Promise.all(top20.map(async (t) => {
+      try {
+        const candles = await coinone.getCandles(t.symbol, '30m', 30);
+        if (candles.length < 15) return;
+        const atrSeries = atr(candles.map(c => ({ high: c.high, low: c.low, close: c.close })), 14);
+        const atrLast   = atrSeries[atrSeries.length - 1];
+        const closeLast = candles[candles.length - 1].close;
+        if (atrLast == null || closeLast <= 0) return;
+        const atrPct = (atrLast / closeLast) * 100;
+        await upsertSymbolVolatility(t.symbol, atrPct, candles.length, '30m');
+      } catch { /* per-symbol failure 무시 */ }
+    }));
+  } catch { /* 비차단 */ }
+
   if (top20.length === 0) return { refreshed: false };
 
   const droppedCount = candidates.length - aliveSet.size;

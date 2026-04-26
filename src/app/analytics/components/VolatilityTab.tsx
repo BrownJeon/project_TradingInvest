@@ -36,10 +36,10 @@ interface VolData {
 }
 
 const LEVEL_META: Record<string, { label: string; color: string; bg: string; dot: string }> = {
-  ok:    { label: '정상', color: 'var(--ok)',     bg: 'rgba(34,197,94,.12)',  dot: '#22c55e' },
-  warn:  { label: '경고', color: '#f59e0b',       bg: 'rgba(245,158,11,.12)', dot: '#f59e0b' },
-  block: { label: '차단', color: '#f97316',       bg: 'rgba(249,115,22,.12)', dot: '#f97316' },
-  panic: { label: '패닉', color: 'var(--down)',   bg: 'rgba(239,68,68,.12)',  dot: '#ef4444' },
+  ok:    { label: '정상',         color: 'var(--ok)',     bg: 'rgba(34,197,94,.12)',  dot: '#22c55e' },
+  warn:  { label: '주의 (1단계)', color: '#f59e0b',       bg: 'rgba(245,158,11,.12)', dot: '#f59e0b' },
+  block: { label: '정지 (2단계)', color: '#f97316',       bg: 'rgba(249,115,22,.12)', dot: '#f97316' },
+  panic: { label: '긴급 (3단계)', color: 'var(--down)',   bg: 'rgba(239,68,68,.12)',  dot: '#ef4444' },
 };
 
 const PERIOD_LABELS: Record<Period, string> = { '6h': '6H', '24h': '24H', '7d': '7D', '30d': '30D' };
@@ -242,9 +242,9 @@ export function VolatilityTab() {
         {/* 임계치 필 */}
         <div style={{ display: 'flex', gap: 6, padding: '0 14px 12px', flexWrap: 'wrap' as const }}>
           {[
-            { label: `경고 ${cfg.warnPct}%`,  color: LEVEL_META.warn.dot,  bg: LEVEL_META.warn.bg  },
-            { label: `차단 ${cfg.blockPct}%`, color: LEVEL_META.block.dot, bg: LEVEL_META.block.bg },
-            { label: `패닉 ${cfg.panicPct}%`, color: LEVEL_META.panic.dot, bg: LEVEL_META.panic.bg },
+            { label: `주의 ${cfg.warnPct}%`,  color: LEVEL_META.warn.dot,  bg: LEVEL_META.warn.bg  },
+            { label: `정지 ${cfg.blockPct}%`, color: LEVEL_META.block.dot, bg: LEVEL_META.block.bg },
+            { label: `긴급 ${cfg.panicPct}%`, color: LEVEL_META.panic.dot, bg: LEVEL_META.panic.bg },
           ].map(t => (
             <span key={t.label} style={{
               fontSize: 11, padding: '3px 8px', borderRadius: 8,

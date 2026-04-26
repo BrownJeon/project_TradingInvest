@@ -27,6 +27,13 @@ const VOL_GUARD_COLOR: Record<string, string> = {
   panic: 'var(--down)',
 };
 
+const LEVEL_LABEL_KO: Record<string, string> = {
+  ok:    '정상',
+  warn:  '주의 (1단계)',
+  block: '정지 (2단계)',
+  panic: '긴급 (3단계)',
+};
+
 function pctColor(v: number | null) {
   if (v == null) return 'var(--muted)';
   return v >= 0 ? 'var(--up)' : 'var(--down)';
@@ -93,7 +100,7 @@ export function PortfolioTab() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
           <div style={{ width: 8, height: 8, borderRadius: '50%', background: guardColor }} />
           <span style={{ fontSize: 12, color: guardColor }}>
-            변동폭 가드: {volGuard.level.toUpperCase()}
+            급락 보호: {LEVEL_LABEL_KO[volGuard.level] ?? volGuard.level}
             {volGuard.changePct != null && ` (${volGuard.changePct.toFixed(2)}%)`}
           </span>
         </div>

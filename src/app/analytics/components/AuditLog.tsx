@@ -40,8 +40,8 @@ const BLOCK_REASON: Record<string, string> = {
   symbol_not_allowed: '허용되지 않은 심볼',
   order_limit:        '주문 한도 초과',
   daily_limit:        '일일 한도 초과',
-  vol_block:          '변동폭 차단',
-  vol_panic:          '변동폭 패닉',
+  vol_block:          '급락 보호 (자동 매수 정지)',
+  vol_panic:          '급락 보호 (긴급 매도 권고)',
 };
 
 function summarize(event: string, p: Record<string, unknown> | null): string | null {

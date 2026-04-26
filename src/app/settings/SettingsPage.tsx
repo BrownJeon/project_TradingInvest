@@ -199,7 +199,7 @@ export function SettingsPage() {
           <div>
             <div style={{ fontSize: 14 }}>실거래여부</div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
-              {safety?.dryRun === false ? 'ON — 실제 주문 전송 중' : 'OFF — 실거래소 API 차단 (안전 / DRY_RUN)'}
+              {safety?.dryRun === false ? 'ON — 실제 주문 전송 중' : 'OFF — 실거래소 API 차단'}
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -267,16 +267,16 @@ export function SettingsPage() {
         />
       </div>
 
-      {/* Volatility Guard */}
-      <SectionHeader title="변동폭 가드" />
+      {/* 급락 보호 (구. 변동폭 가드) */}
+      <SectionHeader title="급락 보호" />
       <div style={{ background: 'var(--bg2)', borderRadius: 12, border: '1px solid var(--border)', overflow: 'hidden' }}>
 
         {/* enabled toggle */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', borderBottom: '1px solid var(--border)' }}>
           <div>
-            <div style={{ fontSize: 14 }}>변동폭 가드 활성화</div>
+            <div style={{ fontSize: 14 }}>급락 보호 켜기</div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
-              {safety?.volGuardEnabled ? '포트폴리오 변동률 실시간 모니터링 중' : 'OFF — 변동폭 체크 없음'}
+              {safety?.volGuardEnabled ? '자산 가격을 실시간으로 감시 중' : 'OFF — 급락 자동 보호 안 함'}
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -290,11 +290,11 @@ export function SettingsPage() {
           </div>
         </div>
 
-        {/* Window */}
+        {/* 감시 기간 */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', borderBottom: '1px solid var(--border)', opacity: safety?.volGuardEnabled ? 1 : 0.4 }}>
           <div>
-            <div style={{ fontSize: 14 }}>비교 윈도우</div>
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>이 시간 내 변동률 기준 (분)</div>
+            <div style={{ fontSize: 14 }}>감시 기간</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>최근 N분 동안 자산 가격 변동을 확인 (분)</div>
           </div>
           <MinutesInput
             value={safety?.volGuardWindowMin ?? 60}
@@ -302,29 +302,29 @@ export function SettingsPage() {
           />
         </div>
 
-        {/* Warn */}
+        {/* 1단계: 주의 알림 */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', borderBottom: '1px solid var(--border)', opacity: safety?.volGuardEnabled ? 1 : 0.4 }}>
           <div>
-            <div style={{ fontSize: 14 }}>경고 임계치</div>
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>로그만 기록 (주문 차단 없음)</div>
+            <div style={{ fontSize: 14 }}>1단계: 주의 알림</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>이 정도 떨어지면 기록만 남김 (거래는 계속)</div>
           </div>
           <PctInput value={safety?.volGuardWarnPct ?? -2} onChange={v => update({ volGuardWarnPct: v })} />
         </div>
 
-        {/* Block */}
+        {/* 2단계: 자동 매수 정지 */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', borderBottom: '1px solid var(--border)', opacity: safety?.volGuardEnabled ? 1 : 0.4 }}>
           <div>
-            <div style={{ fontSize: 14 }}>차단 임계치</div>
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>신규 주문 차단 + Slack 경고</div>
+            <div style={{ fontSize: 14 }}>2단계: 자동 매수 정지</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>이 정도 떨어지면 신규 주문 자동 중단 + 알림</div>
           </div>
           <PctInput value={safety?.volGuardBlockPct ?? -4} onChange={v => update({ volGuardBlockPct: v })} />
         </div>
 
-        {/* Panic */}
+        {/* 3단계: 긴급 매도 권고 */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', opacity: safety?.volGuardEnabled ? 1 : 0.4 }}>
           <div>
-            <div style={{ fontSize: 14 }}>패닉 임계치</div>
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>패닉 청산 권고 + Slack 긴급 알림</div>
+            <div style={{ fontSize: 14 }}>3단계: 긴급 매도 권고</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>이 정도 떨어지면 보유 자산 매도 권고 + 긴급 알림</div>
           </div>
           <PctInput value={safety?.volGuardPanicPct ?? -7} onChange={v => update({ volGuardPanicPct: v })} />
         </div>
@@ -491,36 +491,50 @@ function MinutesInput({ value, onChange }: { value: number; onChange: (v: number
 
 function SymbolEditor({ symbols, onChange, label = '허용 심볼 (Coinone)', chipColor = 'rgba(34,197,94,.15)', chipBorder = 'rgba(34,197,94,.3)' }: { symbols: string[]; onChange: (v: string[]) => void; label?: string; chipColor?: string; chipBorder?: string }) {
   const [available, setAvailable]     = useState<string[]>([]);
+  const [meta, setMeta]               = useState<Record<string, string>>({});
   const [loadingList, setLoadingList] = useState(false);
-  const [open, setOpen]               = useState(false);
+  const [query, setQuery]             = useState('');
+  const [focused, setFocused]         = useState(false);
   const [dropStyle, setDropStyle]     = useState<React.CSSProperties>({});
-  const btnRef = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
-  const openDropdown = () => {
-    if (available.length === 0 && !loadingList) {
-      setLoadingList(true);
-      fetch('/api/ticker/all')
-        .then(r => r.json())
-        .then(d => { if (d.ok) setAvailable(d.symbols); })
-        .finally(() => setLoadingList(false));
-    }
-    if (!open && btnRef.current) {
-      const rect = btnRef.current.getBoundingClientRect();
-      setDropStyle({
-        position: 'fixed',
-        top: rect.bottom + 4,
-        left: rect.left,
-        width: rect.width,
-        zIndex: 9999,
-        background: 'var(--bg2)',
-        border: '1px solid var(--border)',
-        borderRadius: 10,
-        maxHeight: Math.min(260, window.innerHeight - rect.bottom - 16),
-        overflowY: 'auto',
-        boxShadow: '0 4px 20px rgba(0,0,0,.5)',
-      });
-    }
-    setOpen(v => !v);
+  useEffect(() => {
+    setLoadingList(true);
+    fetch('/api/ticker/all')
+      .then(r => r.json())
+      .then(d => {
+        if (d.ok) {
+          setAvailable(d.symbols ?? []);
+          setMeta(d.meta ?? {});
+        }
+      })
+      .finally(() => setLoadingList(false));
+  }, []);
+
+  const display = (sym: string): string => {
+    const idx = sym.indexOf('-');
+    const short = idx > 0 ? sym.slice(idx + 1) : sym;
+    const name = meta[sym];
+    if (name && name !== short) return `${name} (${short})`;
+    return short;
+  };
+
+  const positionDropdown = () => {
+    if (!inputRef.current) return;
+    const rect = inputRef.current.getBoundingClientRect();
+    setDropStyle({
+      position: 'fixed',
+      top: rect.bottom + 4,
+      left: rect.left,
+      width: rect.width,
+      zIndex: 9999,
+      background: 'var(--bg2)',
+      border: '1px solid var(--border)',
+      borderRadius: 10,
+      maxHeight: Math.min(260, window.innerHeight - rect.bottom - 16),
+      overflowY: 'auto',
+      boxShadow: '0 4px 20px rgba(0,0,0,.5)',
+    });
   };
 
   const toggle = (sym: string) => {
@@ -528,7 +542,13 @@ function SymbolEditor({ symbols, onChange, label = '허용 심볼 (Coinone)', ch
     else onChange([...symbols, sym]);
   };
 
+  const q = query.trim().toLowerCase();
   const unselected = available.filter(s => !symbols.includes(s));
+  const filtered = q
+    ? unselected.filter(s => s.toLowerCase().includes(q) || (meta[s] ?? '').toLowerCase().includes(q))
+    : unselected;
+  const visible = filtered.slice(0, 50);
+  const open = focused;
 
   return (
     <div style={{ padding: '12px 16px' }}>
@@ -545,7 +565,7 @@ function SymbolEditor({ symbols, onChange, label = '허용 심볼 (Coinone)', ch
             fontSize: 12, padding: '3px 10px', borderRadius: 10,
             background: chipColor, border: `1px solid ${chipBorder}`, color: 'var(--text)',
           }}>
-            {s}
+            {display(s)}
             <button
               onClick={() => toggle(s)}
               style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--muted)', fontSize: 14, lineHeight: 1, padding: 0 }}
@@ -554,48 +574,48 @@ function SymbolEditor({ symbols, onChange, label = '허용 심볼 (Coinone)', ch
         ))}
       </div>
 
-      {/* Dropdown trigger */}
-      <button
-        ref={btnRef}
-        onClick={openDropdown}
+      {/* Search input */}
+      <input
+        ref={inputRef}
+        value={query}
+        onChange={e => setQuery(e.target.value)}
+        onFocus={() => { positionDropdown(); setFocused(true); }}
+        onBlur={() => setTimeout(() => setFocused(false), 150)}
+        placeholder={loadingList ? '코인 목록 불러오는 중…' : '코인명 또는 코드로 검색'}
         style={{
-          width: '100%', textAlign: 'left', fontSize: 13, padding: '7px 12px',
+          width: '100%', fontSize: 13, padding: '7px 12px',
           background: 'var(--bg3)', border: '1px solid var(--border2)',
-          borderRadius: 8, color: loadingList ? 'var(--muted)' : 'var(--text)',
-          cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+          borderRadius: 8, color: 'var(--text)', outline: 'none',
         }}
-      >
-        <span>{loadingList ? '코인 목록 불러오는 중…' : '코인 선택 +'}</span>
-        <span style={{ color: 'var(--muted)', fontSize: 12 }}>{open ? '▲' : '▼'}</span>
-      </button>
+      />
 
-      {/* Dropdown — rendered at fixed viewport position to escape overflow:hidden */}
       {open && !loadingList && (
-        <>
-          {/* Backdrop to close on outside click */}
-          <div
-            style={{ position: 'fixed', inset: 0, zIndex: 9998 }}
-            onClick={() => setOpen(false)}
-          />
-          <div style={dropStyle}>
-            {unselected.length === 0 && (
-              <div style={{ padding: '12px 16px', fontSize: 13, color: 'var(--muted)' }}>추가할 심볼 없음</div>
-            )}
-            {unselected.map(s => (
-              <button
-                key={s}
-                onClick={() => { toggle(s); setOpen(false); }}
-                style={{
-                  width: '100%', textAlign: 'left', padding: '10px 16px', fontSize: 13,
-                  background: 'none', border: 'none', borderBottom: '1px solid var(--border)',
-                  color: 'var(--text)', cursor: 'pointer',
-                }}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-        </>
+        <div style={dropStyle}>
+          {visible.length === 0 && (
+            <div style={{ padding: '12px 16px', fontSize: 13, color: 'var(--muted)' }}>
+              {q ? '일치하는 코인 없음' : '추가할 코인 없음'}
+            </div>
+          )}
+          {visible.map(s => (
+            <button
+              key={s}
+              onMouseDown={e => e.preventDefault()}
+              onClick={() => { toggle(s); setQuery(''); }}
+              style={{
+                width: '100%', textAlign: 'left', padding: '10px 16px', fontSize: 13,
+                background: 'none', border: 'none', borderBottom: '1px solid var(--border)',
+                color: 'var(--text)', cursor: 'pointer',
+              }}
+            >
+              {display(s)}
+            </button>
+          ))}
+          {filtered.length > visible.length && (
+            <div style={{ padding: '8px 16px', fontSize: 11, color: 'var(--muted)', textAlign: 'center' }}>
+              {filtered.length - visible.length}개 더 — 검색어를 좁혀주세요
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

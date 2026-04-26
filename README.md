@@ -10,7 +10,7 @@
 |-------|------|------|
 | 01 | 기본 골격 구성 | ✅ 완료 |
 | 02 | 코인원 시세·포트폴리오 조회 | ✅ 완료 |
-| 03 | 코인원 실매매 + 안전장치 (Kill Switch / 한도 / DRY_RUN / 변동폭 가드) | ✅ 완료 |
+| 03 | 코인원 실매매 + 안전장치 (Kill Switch / 한도 / 모의 주문 모드(DRY_RUN) / 급락 보호) | ✅ 완료 |
 | 04 | 기술 지표 엔진 (RSI / EMA / MACD / Bollinger / ATR) | ✅ 완료 |
 | 05 | 지표 기반 자동매매 (전략 룰 7종) | ✅ 완료 |
 | 06 | 백테스팅·수익 분석 (분석 메뉴 7개 탭) | ✅ 완료 |
@@ -90,7 +90,7 @@ pm2 start ecosystem.config.js
 | `ORDER_MAX_KRW` / `ORDER_MAX_COINONE_KRW` | 10,000 | 1회 주문 최대 |
 | `DAILY_ORDER_MAX_KRW` / `DAILY_ORDER_MAX_COINONE_KRW` | 50,000 | 일일 누적 |
 | `ALLOWED_SYMBOLS` | KRW-BTC,KRW-ETH | 화이트리스트 |
-| `VOL_GUARD_*` | window 60분 / -2% warn / -4% block / -7% panic | 변동폭 가드 |
+| `VOL_GUARD_*` | window 60분 / -2% (1단계 주의) / -4% (2단계 정지) / -7% (3단계 긴급) | **급락 보호** (UI 라벨: "급락 보호") |
 
 **모든 주문은 [src/lib/safety/dry-run.ts](src/lib/safety/dry-run.ts) `submitOrder()` 경유 필수** — 거래소 어댑터의 `createOrder` 직접 호출 금지.
 
@@ -99,7 +99,7 @@ pm2 start ecosystem.config.js
 이 프로젝트는 **실제 자금을 다룹니다**. [`docs/trading-strategy.md`](./docs/trading-strategy.md)의 단계적 도입 원칙 준수:
 
 ```
-DRY_RUN 검증 (1주+) → 소액 실매매 (1주+) → 자동화
+모의 주문(DRY_RUN) 검증 (1주+) → 소액 실매매 (1주+) → 자동화
 ```
 
 각 단계 미검증 상태로 다음 단계 진입 금지. 백테스트 미검증 전략의 실매매 운용 금지.
@@ -110,8 +110,8 @@ Slack + Telegram 동시 발송 ([src/lib/notify/index.ts](src/lib/notify/index.t
 
 | 레벨 | 트리거 |
 |------|--------|
-| 🚨 CRITICAL | Kill Switch 발동, 변동폭 패닉(-7%) |
-| ⚠️ WARNING | 변동폭 차단(-4%), 주문 차단(안전장치) |
+| 🚨 CRITICAL | Kill Switch 발동, 급락 보호 긴급 매도 권고(-7%, 3단계) |
+| ⚠️ WARNING | 급락 보호 자동 매수 정지(-4%, 2단계), 주문 차단(안전장치) |
 | 📩 INFO | pending 시그널 (승인 요청), 자동 제출 완료 |
 
 ## 디렉토리 개요
@@ -121,7 +121,7 @@ Slack + Telegram 동시 발송 ([src/lib/notify/index.ts](src/lib/notify/index.t
 - [`src/`](./src/) — Next.js 14 App Router 코드
   - `lib/strategy/` — 전략 룰 / AI 필터 / prefilter / dedup
   - `lib/llm/` — LLM Provider 추상화 (claude-cli, ollama, provider)
-  - `lib/safety/` — Kill Switch / 한도 / DRY_RUN / 변동폭 가드
+  - `lib/safety/` — Kill Switch / 한도 / 모의 주문 모드(DRY_RUN) / 급락 보호
   - `lib/exchanges/` — 코인원 / 업비트(확장) / 바이낸스(선택) / KIS 어댑터
   - `app/` — 페이지·API Route
 - [`phases/`](./phases/) — 단계별 로드맵

@@ -16,7 +16,7 @@ type FilterKey = 'all' | 'filled' | 'dryrun' | 'blocked' | 'failed';
 const FILTERS: { id: FilterKey; label: string }[] = [
   { id: 'all',     label: '전체'     },
   { id: 'filled',  label: '체결'     },
-  { id: 'dryrun',  label: 'DRY_RUN'  },
+  { id: 'dryrun',  label: '모의 주문' },
   { id: 'blocked', label: '차단'     },
   { id: 'failed',  label: '실패/거부' },
 ];
@@ -143,7 +143,7 @@ export function OrderHistoryTab() {
         </div>
         <div style={{ textAlign: 'center' }}>
           <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent)' }}>{todayDryRun}</div>
-          <div style={{ fontSize: 10, color: 'var(--muted)', marginTop: 2 }}>DRY_RUN</div>
+          <div style={{ fontSize: 10, color: 'var(--muted)', marginTop: 2 }}>모의 주문</div>
         </div>
         <div style={{ textAlign: 'center' }}>
           <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--up)' }}>{todayBlocked}</div>

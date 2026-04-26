@@ -61,10 +61,10 @@ function symbolMultiplier(symbol?: string): number {
 }
 
 /**
- * 최근 windowMin 내 포트폴리오 변동률 확인.
- * - warn:  changePct ≤ warnPct  → 경고만
- * - block: changePct ≤ blockPct → KILL_SWITCH 권고 (호출부에서 처리)
- * - panic: changePct ≤ panicPct → 패닉 청산 권고
+ * 최근 windowMin 내 포트폴리오 변동률 확인 (UI: "급락 보호").
+ * - warn  (1단계: 주의 알림):     changePct ≤ warnPct  → 기록만
+ * - block (2단계: 자동 매수 정지): changePct ≤ blockPct → 신규 주문 차단 + 알림
+ * - panic (3단계: 긴급 매도 권고): changePct ≤ panicPct → 긴급 매도 권고 + 긴급 알림
  */
 export async function checkVolatilityGuard(
   symbol?: string,

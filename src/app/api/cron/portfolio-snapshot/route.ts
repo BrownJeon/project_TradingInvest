@@ -51,12 +51,12 @@ export async function POST(req: NextRequest) {
     if (!volCheck.ok) {
       if (volCheck.level === 'panic') {
         action = 'panic_alert';
-        console.error(`[cron/portfolio-snapshot] PANIC ${volCheck.changePct?.toFixed(2)}% — 패닉 청산 필요`);
-        sendAlert('critical', '🚨 변동폭 패닉 경고', `포트폴리오 변동: ${volCheck.changePct?.toFixed(1)}% — Kill Switch 발동 권고`);
+        console.error(`[cron/portfolio-snapshot] PANIC ${volCheck.changePct?.toFixed(2)}% — 긴급 매도 권고 (3단계)`);
+        sendAlert('critical', '🚨 급락 보호 — 긴급 매도 권고 (3단계)', `자산 가격 ${volCheck.changePct?.toFixed(1)}% 급락 — 긴급 청산 권고`);
       } else if (volCheck.level === 'block') {
         action = 'block_alert';
-        console.error(`[cron/portfolio-snapshot] BLOCK ${volCheck.changePct?.toFixed(2)}% — KILL_SWITCH 권고`);
-        sendAlert('warning', '⚠️ 변동폭 차단', `변동: ${volCheck.changePct?.toFixed(1)}% — 신규 주문 차단 중`);
+        console.error(`[cron/portfolio-snapshot] BLOCK ${volCheck.changePct?.toFixed(2)}% — 자동 매수 정지 (2단계)`);
+        sendAlert('warning', '⚠️ 급락 보호 — 자동 매수 정지 (2단계)', `자산 가격 ${volCheck.changePct?.toFixed(1)}% 하락 — 신규 주문 자동 중단 중`);
       }
     }
 
