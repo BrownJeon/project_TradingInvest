@@ -31,6 +31,12 @@ export interface StyleConfig {
   targetProfitPct: number;
   /** limit 호가 추격 비율 — 시장가 대비 ±% (체결률 vs 슬리피지 trade-off) */
   limitChasePct: number;
+
+  // ─── 시나리오 청산 (트레일링 스탑) ──────────────────────────────────
+  /** 트레일링 스탑 활성 임계 — 진입가 대비 +이 % 도달 후 트레일링 가동 (0이면 비활성) */
+  trailingActivatePct: number;
+  /** 트레일링 drawdown — 고점 대비 -이 % 빠지면 매도 */
+  trailingDrawdownPct: number;
 }
 
 export const STYLE_PRESETS: Record<AnalystStyle, StyleConfig> = {
@@ -51,6 +57,8 @@ export const STYLE_PRESETS: Record<AnalystStyle, StyleConfig> = {
     holdingPeriodHours:    { min: 1, max: 24 },
     targetProfitPct:       1.5,
     limitChasePct:         0.005,
+    trailingActivatePct:   1.5,
+    trailingDrawdownPct:   1.0,
   },
   neutral: {
     // 중단기 1일~1주 보유, 시총 상위 50
@@ -69,6 +77,8 @@ export const STYLE_PRESETS: Record<AnalystStyle, StyleConfig> = {
     holdingPeriodHours:    { min: 24, max: 168 },
     targetProfitPct:       4.0,
     limitChasePct:         0.003,
+    trailingActivatePct:   4.0,
+    trailingDrawdownPct:   2.0,
   },
   stable: {
     // 장기 1주~1달 보유, 시총 상위 200, BTC+ETH 코어 60%+
@@ -87,6 +97,8 @@ export const STYLE_PRESETS: Record<AnalystStyle, StyleConfig> = {
     holdingPeriodHours:    { min: 168, max: 720 },
     targetProfitPct:       8.0,
     limitChasePct:         0.001,
+    trailingActivatePct:   8.0,
+    trailingDrawdownPct:   3.0,
   },
 };
 

@@ -303,8 +303,11 @@ async function collectCandidates(
   }
 
   const heldEntry = heldAmounts.get(symbol);
+  const isHeld = !!heldEntry && heldEntry.qty > 0;
 
-  if (candidates.length === 0) {
+  // 보유 종목은 candidate 0건이라도 시나리오 청산(트레일링/시간만료) 평가를 위해 candle/summary 채워서 반환.
+  // 미보유 + candidate 0건은 즉시 빈 컨텍스트로 종료.
+  if (candidates.length === 0 && !isHeld) {
     return {
       symbol, ticker, candidates: [], summary: null, aiCandles: [],
       recentTrades: [], heldQty: heldEntry?.qty, heldAvgPrice: heldEntry?.avgPrice,
@@ -360,10 +363,51 @@ async function getAvgEntryPrice(symbol: string): Promise<number | null> {
 }
 
 /**
+ * 보유 코인의 가장 오래된 매수 시그널 시각 (status executed/auto_submitted/accepted/approved).
+ * 시간 만료·트레일링 스탑의 "진입 시점" 기준으로 사용.
+ * 데이터 부재 시 null — 시나리오 청산 미적용 (보수적).
+ */
+async function getEarliestEntryTime(symbol: string): Promise<Date | null> {
+  const pool = getPool();
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT MIN(created_at) AS first_entry FROM signals
+       WHERE symbol = ? AND side = 'buy'
+         AND status IN ('executed','auto_submitted','accepted','approved')
+         AND created_at > DATE_SUB(NOW(), INTERVAL 30 DAY)`,
+      [symbol],
+    );
+    const r = rows[0];
+    if (!r || !r.first_entry) return null;
+    return new Date(r.first_entry as string);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 진입 시각 이후 캔들의 최고가(high watermark).
+ * 트레일링 스탑의 "고점" 기준. 캔들 데이터에 진입 시각 이후 봉이 없으면 null.
+ */
+export function highSinceEntry(candles: Candle[], entryTime: Date): number | null {
+  const entryMs = entryTime.getTime();
+  let maxHigh: number | null = null;
+  for (const c of candles) {
+    if (c.ts < entryMs) continue;
+    if (maxHigh == null || c.high > maxHigh) maxHigh = c.high;
+  }
+  return maxHigh;
+}
+
+/**
  * 손절 시그널을 식별하고 AI 우회로 즉시 createSignal.
  * 판정: 현재가가 (1) 평균 진입가 × 0.98 미만 (-2%), 또는 (2) ATR × stopMult 이탈.
  * 추가 안전장치: amountKRW > 0, quantity > 0, 보유 가치 ≥ 매도 금액.
  * 처리한 후보는 컨텍스트의 candidates에서 제거 (AI 평가 대상에서 빠짐).
+ *
+ * 추가 시나리오 (이번 PR):
+ *  - **트레일링 스탑**: 진입가 대비 +trailingActivatePct 도달 이력 있고, 현재가가 고점 ×(1 - trailingDrawdownPct) 미만이면 매도
+ *  - **시간 만료(soft)**: 진입 후 holdingPeriodHours.max 경과 + 현재가 < 진입가 → 매도 (이익 중이면 그대로 보유)
  */
 async function processStopLossBypass(
   ctx: CollectedContext,
@@ -372,7 +416,9 @@ async function processStopLossBypass(
   const sellCandidates = ctx.candidates.filter(c => c.side === 'sell');
   const buyCandidates = ctx.candidates.filter(c => c.side === 'buy');
 
-  if (sellCandidates.length === 0 || !ctx.heldQty || ctx.heldQty <= 0) {
+  // 시나리오 청산(트레일링/시간만료)은 룰의 sell candidate 없어도 발동되어야 하므로
+  // 보유 수량만 있으면 진행. 룰 sell이 없으면 가상 candidate를 만들어 매도.
+  if (!ctx.heldQty || ctx.heldQty <= 0) {
     return { executed: 0, remaining: ctx.candidates };
   }
 
@@ -382,43 +428,93 @@ async function processStopLossBypass(
 
   let isStopLoss = false;
   let trigger = '';
+  let exitKind: 'stop_loss' | 'atr_stop' | 'trailing_stop' | 'time_expiry_soft' | null = null;
 
   if (avgEntry != null && currentPrice < avgEntry * 0.98) {
     const lossPct = ((currentPrice - avgEntry) / avgEntry) * 100;
     isStopLoss = true;
+    exitKind = 'stop_loss';
     trigger = `loss=${lossPct.toFixed(2)}% (entry=${Math.round(avgEntry).toLocaleString('ko-KR')}, current=${Math.round(currentPrice).toLocaleString('ko-KR')})`;
   } else if (avgEntry != null && atr != null && currentPrice < avgEntry - atr * style.atrStopMult) {
     isStopLoss = true;
+    exitKind = 'atr_stop';
     trigger = `ATR stop (entry=${Math.round(avgEntry).toLocaleString('ko-KR')}, atr=${Math.round(atr)}, mult=${style.atrStopMult})`;
+  }
+
+  // ─── 시나리오 청산 (트레일링 스탑 / 시간 만료) ───
+  // 손절 미발동 + avgEntry 알고 있을 때만 평가
+  if (!isStopLoss && avgEntry != null) {
+    const entryTime = await getEarliestEntryTime(ctx.symbol);
+
+    // 1) 트레일링 스탑 — 진입가 대비 활성 임계 도달 이력 + 현재가가 고점 대비 drawdown 이탈
+    if (entryTime != null && style.trailingActivatePct > 0 && ctx.aiCandles.length > 0) {
+      const peak = highSinceEntry(ctx.aiCandles, entryTime);
+      if (peak != null) {
+        const peakGainPct = ((peak - avgEntry) / avgEntry) * 100;
+        const drawdownPct = ((peak - currentPrice) / peak) * 100;
+        if (peakGainPct >= style.trailingActivatePct && drawdownPct >= style.trailingDrawdownPct) {
+          isStopLoss = true;
+          exitKind = 'trailing_stop';
+          trigger = `trailing peak=${Math.round(peak).toLocaleString('ko-KR')} (+${peakGainPct.toFixed(2)}%) → drawdown ${drawdownPct.toFixed(2)}% ≥ ${style.trailingDrawdownPct}%`;
+        }
+      }
+    }
+
+    // 2) 시간 만료(soft) — holdingPeriodHours.max 경과 + 현재가 < 진입가 (이익 중이면 그대로 보유)
+    if (!isStopLoss && entryTime != null && style.holdingPeriodHours?.max > 0) {
+      const heldHours = (Date.now() - entryTime.getTime()) / (60 * 60 * 1000);
+      if (heldHours >= style.holdingPeriodHours.max && currentPrice < avgEntry) {
+        const lossPct = ((currentPrice - avgEntry) / avgEntry) * 100;
+        isStopLoss = true;
+        exitKind = 'time_expiry_soft';
+        trigger = `시간 만료 ${heldHours.toFixed(1)}h ≥ ${style.holdingPeriodHours.max}h + 손실 ${lossPct.toFixed(2)}% — 청산`;
+      }
+    }
   }
 
   if (!isStopLoss) {
     return { executed: 0, remaining: ctx.candidates };
   }
 
-  // 가장 첫 번째 sell 후보로 즉시 매도 (다른 sell 후보들도 있다면 무시 — 한 번의 매도로 충분)
-  const stopLossCand = sellCandidates[0];
-  if (stopLossCand.amountKRW <= 0 || (stopLossCand.quantity ?? 0) <= 0) {
-    return { executed: 0, remaining: ctx.candidates };
-  }
-  const heldValue = ctx.heldQty * currentPrice;
-  if (heldValue < stopLossCand.amountKRW) {
-    return { executed: 0, remaining: ctx.candidates };
+  // 매도 candidate 결정 — 룰이 sell 시그널 발화했으면 그걸 사용, 없으면 보유 전량으로 가상 candidate 생성
+  let stopLossCand: Candidate;
+  if (sellCandidates.length > 0) {
+    stopLossCand = sellCandidates[0];
+    if (stopLossCand.amountKRW <= 0 || (stopLossCand.quantity ?? 0) <= 0) {
+      return { executed: 0, remaining: ctx.candidates };
+    }
+    const heldValue = ctx.heldQty * currentPrice;
+    if (heldValue < stopLossCand.amountKRW) {
+      return { executed: 0, remaining: ctx.candidates };
+    }
+  } else {
+    // 시나리오 청산 전용 — 룰 신호 없이 보유 전량 시장가 매도
+    stopLossCand = {
+      strategyId: 'scenario_exit',
+      symbol: ctx.symbol,
+      side: 'sell',
+      orderType: 'market',
+      amountKRW: Math.round(ctx.heldQty * currentPrice),
+      quantity: ctx.heldQty,
+      reasoning: '',
+      indicators: {},
+    } as Candidate;
   }
 
   const enriched: Candidate = {
     ...stopLossCand,
-    reasoning: `[stop_loss_bypass] ${trigger}\n원래 룰 근거: ${stopLossCand.reasoning ?? ''}`,
+    reasoning: `[${exitKind ?? 'stop_loss_bypass'}] ${trigger}\n원래 룰 근거: ${stopLossCand.reasoning ?? ''}`,
     indicators: {
       ...(stopLossCand.indicators as object ?? {}),
       stopLossBypass: true,
+      exitKind,
       avgEntryPrice: avgEntry,
       currentPrice,
       atrStopMult: style.atrStopMult,
     },
   };
 
-  console.log(`[stop_loss_bypass] ${ctx.symbol} 손절 AI 우회 즉시 매도: ${trigger}`);
+  console.log(`[${exitKind ?? 'stop_loss_bypass'}] ${ctx.symbol} AI 우회 즉시 매도: ${trigger}`);
   await createSignal(enriched);
 
   // 모든 sell 후보 제거 (이미 손절 처리), buy 후보만 남김 (보유 종목이라 buy도 사실상 안 들어옴)

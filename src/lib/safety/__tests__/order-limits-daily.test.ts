@@ -77,4 +77,15 @@ describe('checkDailyMax', () => {
     const r = await checkDailyMax(base, 50_000);
     expect(r.ok).toBe(true);
   });
+
+  test('SQL이 cancelled를 NOT IN 목록에 포함 — 자동 취소가 한도 점유하지 않도록 보장', async () => {
+    const query = mockPool(0);
+    await checkDailyMax(base, 50_000);
+    const [sql] = query.mock.calls[0];
+    // rejected, failed, blocked, cancelled 모두 한도 계산에서 제외
+    expect(String(sql)).toMatch(/'rejected'/);
+    expect(String(sql)).toMatch(/'failed'/);
+    expect(String(sql)).toMatch(/'blocked'/);
+    expect(String(sql)).toMatch(/'cancelled'/);
+  });
 });

@@ -166,11 +166,13 @@ export async function checkDailyMax(req: OrderRequest, effectiveDailyMax: number
   try {
     const pool = getPool();
     const start = kstTodayStart();
+    // cancelled = 자본 환불 → 일일 한도에서 차감하지 않아야 함.
+    // (안 그러면 stale 자동 취소된 주문이 한도를 계속 점유해서 후속 주문이 daily_limit으로 차단됨)
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT COALESCE(SUM(amount_krw), 0) AS sum_krw
        FROM orders
        WHERE created_at >= ?
-         AND status NOT IN ('rejected','failed','blocked')`,
+         AND status NOT IN ('rejected','failed','blocked','cancelled')`,
       [start],
     );
     const already = Number(rows[0]?.sum_krw ?? 0);

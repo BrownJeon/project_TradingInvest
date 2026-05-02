@@ -9,6 +9,8 @@ describe('STYLE_PRESETS — Phase 1A 신규 필드 정의', () => {
     // Phase 1A 신규
     'universeSource', 'btcEthCoreRatioMin', 'maxPositionsPerSymbol',
     'holdingPeriodHours', 'targetProfitPct', 'limitChasePct',
+    // 시나리오 청산 (트레일링 + 시간 만료)
+    'trailingActivatePct', 'trailingDrawdownPct',
   ];
 
   const styles: AnalystStyle[] = ['aggressive', 'neutral', 'stable'];
@@ -46,5 +48,15 @@ describe('STYLE_PRESETS — Phase 1A 신규 필드 정의', () => {
     expect(STYLE_PRESETS.aggressive.universeSource).toBe('volume-top');
     expect(STYLE_PRESETS.neutral.universeSource).toBe('top50');
     expect(STYLE_PRESETS.stable.universeSource).toBe('top200');
+  });
+
+  test('트레일링 스탑 — drawdown < activate (잘못된 설정 가드)', () => {
+    for (const style of styles) {
+      const cfg = STYLE_PRESETS[style];
+      // drawdown은 activate보다 작아야 의미 있음 (ex. +1.5% 도달 후 -1% 빠지면 매도)
+      expect(cfg.trailingDrawdownPct).toBeLessThan(cfg.trailingActivatePct);
+      expect(cfg.trailingActivatePct).toBeGreaterThan(0);
+      expect(cfg.trailingDrawdownPct).toBeGreaterThan(0);
+    }
   });
 });
