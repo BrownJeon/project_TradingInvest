@@ -17,41 +17,76 @@ export interface StyleConfig {
   atrStopMult: number;
   /** AI EV 계산 시 최소 기대 R_win % (floor 가이드) */
   minRWinPct: number;
+
+  // ─── Phase 1A 추가 (StockInvest 역포팅 + 코인 변형) ──────────────────
+  /** universe 풀 — 'volume-top'(거래대금 상위), 'top50'(시총 1~50 = core), 'top200'(시총 1~200 = core+satellite) */
+  universeSource: 'volume-top' | 'top50' | 'top200';
+  /** 매수 후 BTC+ETH 코어 보유 비율 최소치 — 0.20=20%. SI의 stableCoreRatioMin 코인 변형 */
+  btcEthCoreRatioMin: number;
+  /** 종목당 최근 24h 누적 buy 시그널 한도 (분할매수 제한) */
+  maxPositionsPerSymbol: number;
+  /** 보유 기간 가이드 — AI EV R_win 시간 척도 (코인은 hours 단위, 주식은 days) */
+  holdingPeriodHours: { min: number; max: number };
+  /** 평균 목표 수익률 % — R_win 추정 가이드 */
+  targetProfitPct: number;
+  /** limit 호가 추격 비율 — 시장가 대비 ±% (체결률 vs 슬리피지 trade-off) */
+  limitChasePct: number;
 }
 
 export const STYLE_PRESETS: Record<AnalystStyle, StyleConfig> = {
   aggressive: {
+    // 단기 1~24시간 보유, 회전율 극대화, 코인 수수료 0.1% 흡수
     rsiBuyThreshold:     45,     // 반등 포착 윈도우 확대
     rsiSellThreshold:    55,     // 조기 이익실현 허용
     rsiSellPriceMult:    1.00,   // 매도 차단 해제
-    minProfitMargin:     0.003,  // AI EV floor 가이드 (hard block 아님)
-    rebuyCooldownMin:    10,     // 회전율 극대화
-    minAiConfidence:     35,     // 경계 케이스 승인 허용 (45 → 35)
-    minSellAiConfidence: 30,     // 매도는 더 낮게 (익절·손절 우선)
-    atrStopMult:         1.0,
+    minProfitMargin:     0.0015, // 코인 수수료 0.1% + 슬리피지 0.05% 흡수 후 floor
+    rebuyCooldownMin:    5,      // 분 단위 회전 (24/7 시장)
+    minAiConfidence:     35,     // 경계 케이스 승인 허용
+    minSellAiConfidence: 30,     // 24/7 매도 타이밍 우선 — 더 낮게
+    atrStopMult:         1.5,    // SI×1.5 (코인 변동성 3배 반영)
     minRWinPct:          0.7,
+    universeSource:        'volume-top',
+    btcEthCoreRatioMin:    0.20,
+    maxPositionsPerSymbol: 3,
+    holdingPeriodHours:    { min: 1, max: 24 },
+    targetProfitPct:       1.5,
+    limitChasePct:         0.005,
   },
   neutral: {
+    // 중단기 1일~1주 보유, 시총 상위 50
     rsiBuyThreshold:     35,
     rsiSellThreshold:    65,
     rsiSellPriceMult:    1.01,
-    minProfitMargin:     0.0025,
+    minProfitMargin:     0.002,
     rebuyCooldownMin:    30,
     minAiConfidence:     55,
     minSellAiConfidence: 40,
-    atrStopMult:         1.5,
-    minRWinPct:          1.0,
+    atrStopMult:         2.5,    // SI×1.4 + 코인 변동성
+    minRWinPct:          1.5,
+    universeSource:        'top50',
+    btcEthCoreRatioMin:    0.40,
+    maxPositionsPerSymbol: 2,
+    holdingPeriodHours:    { min: 24, max: 168 },
+    targetProfitPct:       4.0,
+    limitChasePct:         0.003,
   },
   stable: {
+    // 장기 1주~1달 보유, 시총 상위 200, BTC+ETH 코어 60%+
     rsiBuyThreshold:     28,
     rsiSellThreshold:    72,
     rsiSellPriceMult:    1.02,
-    minProfitMargin:     0.004,
-    rebuyCooldownMin:    60,
+    minProfitMargin:     0.0035,
+    rebuyCooldownMin:    240,    // 4시간 쿨다운 (장기 보유 가정)
     minAiConfidence:     70,
     minSellAiConfidence: 50,
-    atrStopMult:         2.0,
-    minRWinPct:          1.5,
+    atrStopMult:         3.5,    // 장기 변동성 흡수
+    minRWinPct:          3.0,
+    universeSource:        'top200',
+    btcEthCoreRatioMin:    0.60,
+    maxPositionsPerSymbol: 1,
+    holdingPeriodHours:    { min: 168, max: 720 },
+    targetProfitPct:       8.0,
+    limitChasePct:         0.001,
   },
 };
 

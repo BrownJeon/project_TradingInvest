@@ -47,20 +47,38 @@ describe('prefilterCandidate', () => {
     expect(result.verdict).toBe('pass');
   });
 
-  test('liquidity_dead: 2+ trailing zero volumes + low volRatio', () => {
+  test('liquidity_dead: 4+ trailing zero volumes + volRatio < 0.10 (코인 완화)', () => {
     const candles = [
       baseCandle(),
+      baseCandle({ volume: 0 }),
+      baseCandle({ volume: 0 }),
       baseCandle({ volume: 0 }),
       baseCandle({ volume: 0 }),
     ];
     const result = prefilterCandidate(
       baseCandidate(),
-      baseSummary({ volumeRatio: 0.1 }),
+      baseSummary({ volumeRatio: 0.05 }),
       candles,
       'neutral',
     );
     expect(result.verdict).toBe('skip');
     expect(result.reason).toBe('liquidity_dead');
+  });
+
+  test('liquidity_dead: 3 trailing zero (1시간 미만) → pass (코인 알트 정상 패턴 보호)', () => {
+    const candles = [
+      baseCandle(),
+      baseCandle({ volume: 0 }),
+      baseCandle({ volume: 0 }),
+      baseCandle({ volume: 0 }),
+    ];
+    const result = prefilterCandidate(
+      baseCandidate(),
+      baseSummary({ volumeRatio: 0.05 }),
+      candles,
+      'neutral',
+    );
+    expect(result.verdict).toBe('pass');
   });
 
   test('atr_zero: ATR 0 triggers skip', () => {
@@ -75,11 +93,11 @@ describe('prefilterCandidate', () => {
     expect(result.reason).toBe('atr_zero');
   });
 
-  test('rsi_extreme_counter: buy at RSI 85', () => {
+  test('rsi_extreme_counter: buy at RSI 90 (코인 임계 상향)', () => {
     const candles = Array.from({ length: 5 }, () => baseCandle());
     const result = prefilterCandidate(
       baseCandidate({ side: 'buy' }),
-      baseSummary({ rsi14: 85 }),
+      baseSummary({ rsi14: 90 }),
       candles,
       'neutral',
     );
@@ -87,22 +105,22 @@ describe('prefilterCandidate', () => {
     expect(result.reason).toBe('rsi_extreme_counter');
   });
 
-  test('rsi_extreme_counter: buy at RSI 84 passes (boundary)', () => {
+  test('rsi_extreme_counter: buy at RSI 89 passes (boundary)', () => {
     const candles = Array.from({ length: 5 }, () => baseCandle());
     const result = prefilterCandidate(
       baseCandidate({ side: 'buy' }),
-      baseSummary({ rsi14: 84 }),
+      baseSummary({ rsi14: 89 }),
       candles,
       'neutral',
     );
     expect(result.verdict).toBe('pass');
   });
 
-  test('rsi_extreme_counter: sell at RSI 15', () => {
+  test('rsi_extreme_counter: sell at RSI 10 (코인 임계 하향)', () => {
     const candles = Array.from({ length: 5 }, () => baseCandle());
     const result = prefilterCandidate(
       baseCandidate({ side: 'sell' }),
-      baseSummary({ rsi14: 15 }),
+      baseSummary({ rsi14: 10 }),
       candles,
       'neutral',
     );
@@ -110,11 +128,11 @@ describe('prefilterCandidate', () => {
     expect(result.reason).toBe('rsi_extreme_counter');
   });
 
-  test('strong_counter_trend: buy in strong downtrend → skip (neutral)', () => {
+  test('strong_counter_trend: buy in strong downtrend → skip (neutral) — 코인 임계 강화', () => {
     const candles = Array.from({ length: 5 }, () => baseCandle());
     const result = prefilterCandidate(
       baseCandidate({ side: 'buy' }),
-      baseSummary({ ema20: 95_000, ema60: 100_000, priceChange5: -6 }),
+      baseSummary({ ema20: 94_000, ema60: 100_000, priceChange5: -11 }),
       candles,
       'neutral',
     );
@@ -126,14 +144,26 @@ describe('prefilterCandidate', () => {
     const candles = Array.from({ length: 5 }, () => baseCandle());
     const result = prefilterCandidate(
       baseCandidate({ side: 'buy' }),
-      baseSummary({ ema20: 95_000, ema60: 100_000, priceChange5: -6 }),
+      baseSummary({ ema20: 94_000, ema60: 100_000, priceChange5: -11 }),
       candles,
       'aggressive',
     );
     expect(result.verdict).toBe('pass');
   });
 
-  test('blowoff_top: buy with +35% surge + RSI 78', () => {
+  test('blowoff_top: buy with +51% surge + RSI 81 (코인 임계 상향)', () => {
+    const candles = Array.from({ length: 5 }, () => baseCandle());
+    const result = prefilterCandidate(
+      baseCandidate({ side: 'buy' }),
+      baseSummary({ priceChange5: 51, rsi14: 81 }),
+      candles,
+      'neutral',
+    );
+    expect(result.verdict).toBe('skip');
+    expect(result.reason).toBe('blowoff_top');
+  });
+
+  test('blowoff_top: +35% RSI 78 → pass (코인 정상 급등)', () => {
     const candles = Array.from({ length: 5 }, () => baseCandle());
     const result = prefilterCandidate(
       baseCandidate({ side: 'buy' }),
@@ -141,7 +171,6 @@ describe('prefilterCandidate', () => {
       candles,
       'neutral',
     );
-    expect(result.verdict).toBe('skip');
-    expect(result.reason).toBe('blowoff_top');
+    expect(result.verdict).toBe('pass');
   });
 });

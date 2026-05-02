@@ -68,8 +68,15 @@ export function buildRegimeBucket(summary: MarketSummary): string {
   return `rsi${rsiBucket}_ema${emaBucket}_vol${volBucket}_atr${atrBucket}_p5${p5Bucket}`;
 }
 
+/**
+ * Dedup TTL — 같은 regime에서 거절된 후보 재조회 윈도우.
+ * StockInvest는 180/360분이지만 코인은 분 단위 회전 시장이라 1/3로 단축.
+ * 같은 종목이 같은 시장 상태 그대로 1시간 이상 머물면 재평가 가치가 낮음.
+ */
 function ttlMinutesFor(analystStyle: AnalystStyle): number {
-  return analystStyle === 'aggressive' ? 15 : 30;
+  if (analystStyle === 'aggressive') return 60;
+  if (analystStyle === 'neutral')    return 120;
+  return 240; // stable
 }
 
 interface SignalRow extends RowDataPacket {

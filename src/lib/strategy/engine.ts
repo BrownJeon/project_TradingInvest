@@ -19,6 +19,7 @@ import {
 } from '@/lib/strategy/ai-filter';
 import { prefilterCandidate } from '@/lib/strategy/ai-prefilter';
 import { buildRegimeBucket, lookupRecentSkip, getRegimePerformance } from '@/lib/strategy/ai-dedup';
+import { checkPortfolioStability } from '@/lib/strategy/portfolio-stability';
 import { fetchCryptoMacro } from '@/lib/strategy/macro-crypto';
 import { refreshUniverse, getUniverseSymbols } from '@/lib/strategy/universe';
 import type { Candle, Ticker } from '@/lib/exchanges/types';
@@ -181,14 +182,15 @@ async function getHeldAmounts(): Promise<Map<string, HeldEntry>> {
   }
 }
 
-/** 거래대금 TOP 20 + 보유 종목 합산 */
+/** 거래대금 TOP 20 (style.universeSource로 tier 필터링) + 보유 종목 합산 */
 async function getEvalSymbols(
   heldAmounts: Map<string, HeldEntry>,
+  style: StyleConfig,
 ): Promise<string[]> {
   const set = new Set<string>();
-  const universalSymbols = await getUniverseSymbols();
+  const universalSymbols = await getUniverseSymbols(20, style.universeSource);
   for (const s of universalSymbols) set.add(s);
-  for (const s of heldAmounts.keys()) set.add(s);
+  for (const s of heldAmounts.keys()) set.add(s); // 보유 종목은 universe와 무관하게 항상 평가
   return [...set];
 }
 
@@ -260,6 +262,19 @@ async function collectCandidates(
   );
   const hasRecentSell = (recentSellCheck[0] as RowDataPacket[]).length > 0;
 
+  // 매도 dedup — 최근 60분 내 같은 symbol에서 매도 시그널(auto_submitted/executed/accepted)이 이미 있으면
+  // 새 매도 후보는 발화 차단. (24h analytics 결과: KRW-BTC에서 매 cron tick 동일 시그널이 179회 누적됨)
+  // 보유 청산 후 다음 매수까지 60분 휴면이 코인 도메인에 적합 (style.rebuyCooldownMin과 동일 윈도우 사용).
+  const recentSellSubmittedCheck = await pool.query<RowDataPacket[]>(
+    `SELECT id FROM signals
+     WHERE symbol = ? AND side = 'sell'
+       AND status IN ('auto_submitted','executed','accepted','approved')
+       AND created_at > DATE_SUB(NOW(), INTERVAL 60 MINUTE)
+     LIMIT 1`,
+    [symbol],
+  );
+  const hasRecentSellSubmitted = (recentSellSubmittedCheck[0] as RowDataPacket[]).length > 0;
+
   const candidates: Candidate[] = [];
 
   for (const { id, meta } of strategies) {
@@ -273,6 +288,7 @@ async function collectCandidates(
       if (sig.side === 'buy' && heldAmounts.has(symbol)) continue;
       if (sig.side === 'sell' && !heldAmounts.has(symbol)) continue;
       if (sig.side === 'buy' && hasRecentSell) continue;
+      if (sig.side === 'sell' && hasRecentSellSubmitted) continue;  // 매도 dedup
 
       if (sig.side === 'sell') {
         const entry = heldAmounts.get(symbol)!;
@@ -473,6 +489,39 @@ async function applyFilters(
     survived = passed;
   }
 
+  if (survived.length === 0) return { needsAi: [], regimeBucket: null };
+
+  // 1.5) portfolio-stability — 매수 후보의 BTC+ETH 코어 비율 / 종목당 한도 검사
+  const styleConfig = getStyleConfig(analystStyle);
+  const stabilityChecked: Candidate[] = [];
+  let stabilitySkips = 0;
+  for (const cand of survived) {
+    if (cand.side !== 'buy') {
+      stabilityChecked.push(cand);
+      continue;
+    }
+    const decision = await checkPortfolioStability({
+      symbol,
+      side: cand.side,
+      amountKRW: cand.amountKRW,
+      style: styleConfig,
+      heldAmounts,
+    });
+    if (decision.verdict === 'skip') {
+      stabilitySkips++;
+      await insertSkipAuditPool(pool, cand, symbol, ticker.price, {
+        reasoning: `[portfolio_stability] ${decision.reason}: ${decision.detail ?? ''}`.trim(),
+        category: 'portfolio_stability',
+        confidence: 0,
+      });
+    } else {
+      stabilityChecked.push(cand);
+    }
+  }
+  if (stabilitySkips > 0) {
+    console.log(`[portfolio-stability] ${symbol} → ${stabilitySkips}/${survived.length} skipped`);
+  }
+  survived = stabilityChecked;
   if (survived.length === 0) return { needsAi: [], regimeBucket: null };
 
   // 2) dedup (보유 심볼 제외)
@@ -739,7 +788,7 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
 
   const heldAmounts = await getHeldAmounts();
   const activeStrategies: ActiveStrategy[] = dueStrategies.map(s => ({ id: s.id, meta: s.meta }));
-  const symbols = await getEvalSymbols(heldAmounts);
+  const symbols = await getEvalSymbols(heldAmounts, style);
   const defaultAmountKRW = await getEffectiveOrderMax('coinone');
 
   const errors: string[] = [];

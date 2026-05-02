@@ -37,9 +37,11 @@ export function resolveOrderAmountKRW(req: OrderRequest): number {
 }
 
 /**
- * DB safety_allowed_symbols(화이트리스트) + safety_blocked_symbols(블랙리스트) 동시 조회.
- * 화이트리스트가 비어있으면 env ALLOWED_SYMBOLS 폴백.
- * 결과: [allowed, blocked]
+ * DB safety_allowed_symbols(화이트리스트, 옵션) + safety_blocked_symbols(블랙리스트) 동시 조회.
+ * 정책 변경 (2026-05-02): 화이트리스트 기본 비활성. allowed가 비어있으면 "전체 허용"으로 해석.
+ *  - 블랙리스트는 항상 활성 (safety_blocked_symbols + ENV BLOCKED_SYMBOLS 합집합).
+ *  - allowed가 명시적으로 채워져 있으면 그 종목만 허용 (옵트인 화이트리스트).
+ *  - 종목 풀 자체는 universe.ts(거래대금/시총)와 prefilter/portfolio-stability 가드가 통제.
  */
 async function getSymbolLists(): Promise<{ allowed: string[]; blocked: string[] }> {
   try {
@@ -52,24 +54,24 @@ async function getSymbolLists(): Promise<{ allowed: string[]; blocked: string[] 
       const parsed = JSON.parse(r.value);
       if (Array.isArray(parsed)) map[r.key] = parsed as string[];
     }
-    const allowed = map['safety_allowed_symbols'] ?? [];
-    const blocked = map['safety_blocked_symbols'] ?? [];
-    if (allowed.length === 0) {
-      // DB에 없으면 env 폴백
-      const env = (process.env.ALLOWED_SYMBOLS ?? '').split(',').map(s => s.trim()).filter(Boolean);
-      return { allowed: env, blocked };
-    }
-    return { allowed, blocked };
+    return {
+      allowed: map['safety_allowed_symbols'] ?? [],
+      blocked: map['safety_blocked_symbols'] ?? [],
+    };
   } catch {
-    const env = (process.env.ALLOWED_SYMBOLS ?? '').split(',').map(s => s.trim()).filter(Boolean);
-    return { allowed: env, blocked: [] };
+    return { allowed: [], blocked: [] };
   }
 }
 
 export async function checkSymbolBlacklist(symbol: string, _exchange?: ExchangeId): Promise<LimitCheck> {
   const { allowed, blocked } = await getSymbolLists();
-  if (blocked.includes(symbol)) return { ok: false, reason: 'symbol_not_allowed', detail: `${symbol} is blacklisted` };
-  if (allowed.length === 0 || !allowed.includes(symbol)) return { ok: false, reason: 'symbol_not_allowed', detail: symbol };
+  if (blocked.includes(symbol)) {
+    return { ok: false, reason: 'symbol_not_allowed', detail: `${symbol} is blacklisted` };
+  }
+  // 화이트리스트가 명시적으로 채워져 있을 때만 적용 (옵트인). 비어있으면 전체 허용.
+  if (allowed.length > 0 && !allowed.includes(symbol)) {
+    return { ok: false, reason: 'symbol_not_allowed', detail: `${symbol} not in opt-in whitelist` };
+  }
   return { ok: true };
 }
 

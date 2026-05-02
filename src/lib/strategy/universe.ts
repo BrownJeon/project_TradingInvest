@@ -3,12 +3,63 @@ import { getPool } from '@/lib/db';
 import { coinone, getAllKrwTickers } from '@/lib/exchanges/coinone';
 
 export type StrategyProfile = 'trend' | 'mean-rev' | 'breakout';
+export type UniverseTier = 'core' | 'satellite' | 'speculative';
+export type UniverseSource = 'volume-top' | 'top50' | 'top200';
 
 const UNIVERSE_TOP_N = 20;
 const UNIVERSE_CANDIDATE_N = 30;
 const UNIVERSE_TTL_MS = 15 * 60 * 1000;
 const LIVENESS_CANDLES = 4;
 const LIVENESS_INTERVAL = '15m';
+
+const TIER_CORE_LIMIT = 50;        // CoinGecko 시총 1~50 = core
+const TIER_SATELLITE_LIMIT = 200;  // 51~200 = satellite
+const COINGECKO_CACHE_MS = 60 * 60 * 1000; // 1시간 (rate limit 50/min 보호)
+const COINGECKO_TIMEOUT_MS = 8000;
+// BTC/ETH는 시총과 무관하게 항상 core 강제 (안정자산 정의)
+const FORCED_CORE_SYMBOLS = new Set(['KRW-BTC', 'KRW-ETH']);
+
+let _coinGeckoCache: { at: number; tierMap: Map<string, UniverseTier> } | null = null;
+
+/**
+ * CoinGecko 시총 상위 200을 fetch해 KRW-* 심볼 → tier 매핑 반환.
+ * 1시간 in-memory 캐시. 실패 시 빈 맵 (호출 측이 'speculative' fallback).
+ */
+async function fetchCoinGeckoTierMap(): Promise<Map<string, UniverseTier>> {
+  if (_coinGeckoCache && Date.now() - _coinGeckoCache.at < COINGECKO_CACHE_MS) {
+    return _coinGeckoCache.tierMap;
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), COINGECKO_TIMEOUT_MS);
+  try {
+    // /coins/markets는 vs_currency·order·per_page 지원. 250 max — 200으로 충분.
+    const url =
+      'https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd' +
+      '&order=market_cap_desc&per_page=200&page=1&sparkline=false';
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`coingecko ${res.status}`);
+    const arr: Array<{ symbol: string; market_cap_rank: number | null }> = await res.json();
+    const tierMap = new Map<string, UniverseTier>();
+    for (const c of arr) {
+      const sym = `KRW-${(c.symbol ?? '').toUpperCase()}`;
+      const rank = c.market_cap_rank ?? 999;
+      if (rank <= TIER_CORE_LIMIT)            tierMap.set(sym, 'core');
+      else if (rank <= TIER_SATELLITE_LIMIT)  tierMap.set(sym, 'satellite');
+    }
+    // BTC/ETH 강제 core (이미 들어있어도 덮어쓰기)
+    for (const sym of FORCED_CORE_SYMBOLS) tierMap.set(sym, 'core');
+    _coinGeckoCache = { at: Date.now(), tierMap };
+    return tierMap;
+  } catch (e) {
+    console.warn('[universe] coingecko tier fetch 실패 — speculative fallback:', e instanceof Error ? e.message : e);
+    // 실패 시 BTC/ETH만 강제 core, 나머지 미분류 → 호출 측 fallback
+    const fallback = new Map<string, UniverseTier>();
+    for (const sym of FORCED_CORE_SYMBOLS) fallback.set(sym, 'core');
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const STABLECOIN_BLACKLIST = new Set(['KRW-USDT', 'KRW-USDC', 'KRW-DAI', 'KRW-TUSD', 'KRW-BUSD']);
 
@@ -26,6 +77,7 @@ export interface UniverseEntry {
   rank: number;
   score: number;
   atrPct: number | null;
+  tier?: UniverseTier;
 }
 
 /**
@@ -95,13 +147,17 @@ export async function refreshUniverse(force = false): Promise<{ refreshed: boole
     console.log(`[universe] liveness filter dropped ${droppedCount}/${candidates.length} (1h vol=0)`);
   }
 
+  // CoinGecko 시총 tier 매핑 (1시간 캐시) — 실패 시 BTC/ETH만 core, 나머지 'speculative' fallback
+  const tierMap = await fetchCoinGeckoTierMap();
+
   const now = new Date();
   for (let i = 0; i < top20.length; i++) {
     const t = top20[i];
+    const tier: UniverseTier = tierMap.get(t.symbol) ?? 'speculative';
     await pool.query(
-      `INSERT INTO symbol_universe (refreshed_at, profile, symbol, rank_pos, score, vol_rank, atr_pct, score_detail)
-       VALUES (?, 'default', ?, ?, 0, ?, NULL, NULL)`,
-      [now, t.symbol, i + 1, i + 1],
+      `INSERT INTO symbol_universe (refreshed_at, profile, symbol, rank_pos, score, vol_rank, atr_pct, tier, score_detail)
+       VALUES (?, 'default', ?, ?, 0, ?, NULL, ?, NULL)`,
+      [now, t.symbol, i + 1, i + 1, tier],
     );
   }
 
@@ -115,8 +171,16 @@ export async function refreshUniverse(force = false): Promise<{ refreshed: boole
 /**
  * 최신 universe에서 거래대금 상위 N개 심볼 반환 (기본 20개).
  * 30분 초과 stale이면 빈 배열.
+ *
+ * @param universeSource Phase 1B 추가:
+ *   - 'volume-top' → 모든 tier (현행 동작, 기본값)
+ *   - 'top50'      → tier='core' 만 (시총 1~50)
+ *   - 'top200'     → tier IN ('core','satellite') (시총 1~200)
  */
-export async function getUniverseSymbols(topN = UNIVERSE_TOP_N): Promise<string[]> {
+export async function getUniverseSymbols(
+  topN = UNIVERSE_TOP_N,
+  universeSource: UniverseSource = 'volume-top',
+): Promise<string[]> {
   const pool = getPool();
   const [latest] = await pool.query<RowDataPacket[]>(
     'SELECT refreshed_at FROM symbol_universe ORDER BY refreshed_at DESC LIMIT 1',
@@ -126,9 +190,14 @@ export async function getUniverseSymbols(topN = UNIVERSE_TOP_N): Promise<string[
   const age = Date.now() - new Date(latest[0].refreshed_at as string).getTime();
   if (age > UNIVERSE_TTL_MS * 2) return [];
 
+  const tierFilter =
+    universeSource === 'top50'  ? `AND tier = 'core'` :
+    universeSource === 'top200' ? `AND tier IN ('core','satellite')` :
+                                  '';  // volume-top: 모든 tier
+
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT symbol FROM symbol_universe
-     WHERE profile = 'default' AND refreshed_at = ?
+     WHERE profile = 'default' AND refreshed_at = ? ${tierFilter}
      ORDER BY rank_pos ASC LIMIT ?`,
     [latest[0].refreshed_at, topN],
   );
@@ -144,7 +213,7 @@ export async function getUniverseSnapshot(): Promise<UniverseEntry[]> {
   if (latest.length === 0) return [];
 
   const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT symbol, rank_pos, score, atr_pct
+    `SELECT symbol, rank_pos, score, atr_pct, tier
      FROM symbol_universe WHERE profile = 'default' AND refreshed_at = ?
      ORDER BY rank_pos`,
     [latest[0].refreshed_at],
@@ -154,5 +223,6 @@ export async function getUniverseSnapshot(): Promise<UniverseEntry[]> {
     rank: Number(r.rank_pos),
     score: 0,
     atrPct: null,
+    tier: r.tier as UniverseTier | undefined,
   }));
 }

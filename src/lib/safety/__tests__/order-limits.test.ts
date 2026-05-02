@@ -1,7 +1,6 @@
 import type { OrderRequest } from '@/lib/exchanges/types';
 import {
   checkOrderMax,
-  checkSymbolWhitelist,
   resolveOrderAmountKRW,
 } from '../order-limits';
 
@@ -24,34 +23,76 @@ describe('resolveOrderAmountKRW', () => {
   });
 });
 
-describe('checkSymbolWhitelist', () => {
-  const orig = process.env.ALLOWED_SYMBOLS;
-  afterEach(() => { process.env.ALLOWED_SYMBOLS = orig; });
+describe('checkSymbolBlacklist (화이트리스트 옵트인 정책)', () => {
+  // DB 의존이라 jest.mock으로 격리
+  const dbModule = jest.requireMock('@/lib/db');
 
-  test('허용 심볼이면 ok', async () => {
-    process.env.ALLOWED_SYMBOLS = 'KRW-BTC,KRW-ETH';
-    expect((await checkSymbolWhitelist('KRW-BTC')).ok).toBe(true);
+  beforeEach(() => {
+    jest.resetModules();
+    jest.doMock('@/lib/db', () => ({
+      getPool: jest.fn(() => ({ query: jest.fn() })),
+    }));
   });
 
-  test('목록 외는 거부 + reason 반환', async () => {
-    process.env.ALLOWED_SYMBOLS = 'KRW-BTC';
-    const r = await checkSymbolWhitelist('KRW-XRP');
+  afterEach(() => { jest.dontMock('@/lib/db'); });
+
+  test('DB 비어있으면 (전체 허용 정책) → 모든 심볼 ok', async () => {
+    jest.doMock('@/lib/db', () => ({
+      getPool: jest.fn(() => ({ query: jest.fn().mockResolvedValue([[]]) })),
+    }));
+    const { checkSymbolBlacklist } = await import('../order-limits');
+    expect((await checkSymbolBlacklist('KRW-BTC')).ok).toBe(true);
+    expect((await checkSymbolBlacklist('KRW-XRP')).ok).toBe(true);
+    expect((await checkSymbolBlacklist('KRW-DOGE')).ok).toBe(true);
+  });
+
+  test('blocked 목록에 있으면 거부 (화이트리스트와 무관)', async () => {
+    jest.doMock('@/lib/db', () => ({
+      getPool: jest.fn(() => ({
+        query: jest.fn().mockResolvedValue([[
+          { key: 'safety_blocked_symbols', value: '["KRW-MOC","KRW-DOT"]' },
+        ]]),
+      })),
+    }));
+    const { checkSymbolBlacklist } = await import('../order-limits');
+    const r = await checkSymbolBlacklist('KRW-MOC');
     expect(r.ok).toBe(false);
     expect(r.reason).toBe('symbol_not_allowed');
-    expect(r.detail).toMatch('KRW-XRP');
+    expect(r.detail).toMatch('blacklisted');
   });
 
-  test('ENV 비어있으면 거부', async () => {
-    process.env.ALLOWED_SYMBOLS = '';
-    const r = await checkSymbolWhitelist('KRW-BTC');
+  test('allowed 명시되면 옵트인 화이트리스트로 동작', async () => {
+    jest.doMock('@/lib/db', () => ({
+      getPool: jest.fn(() => ({
+        query: jest.fn().mockResolvedValue([[
+          { key: 'safety_allowed_symbols', value: '["KRW-BTC","KRW-ETH"]' },
+        ]]),
+      })),
+    }));
+    const { checkSymbolBlacklist } = await import('../order-limits');
+    expect((await checkSymbolBlacklist('KRW-BTC')).ok).toBe(true);
+    const r = await checkSymbolBlacklist('KRW-XRP');
     expect(r.ok).toBe(false);
     expect(r.reason).toBe('symbol_not_allowed');
+    expect(r.detail).toMatch('opt-in whitelist');
   });
 
-  test('공백 포함 파싱', async () => {
-    process.env.ALLOWED_SYMBOLS = 'KRW-BTC , KRW-ETH';
-    expect((await checkSymbolWhitelist('KRW-ETH')).ok).toBe(true);
+  test('allowed + blocked 동시 — blocked 우선', async () => {
+    jest.doMock('@/lib/db', () => ({
+      getPool: jest.fn(() => ({
+        query: jest.fn().mockResolvedValue([[
+          { key: 'safety_allowed_symbols', value: '["KRW-BTC"]' },
+          { key: 'safety_blocked_symbols', value: '["KRW-BTC"]' },
+        ]]),
+      })),
+    }));
+    const { checkSymbolBlacklist } = await import('../order-limits');
+    const r = await checkSymbolBlacklist('KRW-BTC');
+    expect(r.ok).toBe(false);
+    expect(r.detail).toMatch('blacklisted');
   });
+
+  void dbModule; // 미사용 경고 방지
 });
 
 describe('checkOrderMax', () => {

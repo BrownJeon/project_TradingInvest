@@ -15,7 +15,8 @@ export type SkipCategory =
   | 'ai_low_confidence'
   | 'ai_rejected'
   | 'rule_prefilter'
-  | 'dedup_reuse';
+  | 'dedup_reuse'
+  | 'portfolio_stability';
 
 export interface AiEvEstimate {
   pWin: number;
@@ -305,15 +306,41 @@ ${outputSpec}`;
 // LLM 호출은 src/lib/llm/provider.ts 의 runLlm() 사용.
 // claude CLI / 외부 LLM API 분기, 큐, 재시도 모두 거기서 처리.
 
+/**
+ * LLM JSON 응답 sanitize — 로컬 LLM(llama3) 응답 안정화.
+ * home-m4-api/app/routes/analyze.py의 _extract_json와 동일한 패턴.
+ *
+ * 처리:
+ *  1. 코드펜스 제거 (```json ... ```)
+ *  2. 첫 `{` ~ 마지막 `}` 슬라이스
+ *  3. literal `...` 제거 (llama3가 생략부호 출력하는 경우)
+ *  4. trailing comma 제거
+ *  5. // 라인 코멘트 제거
+ */
+function sanitizeJsonText(raw: string): string {
+  let cleaned = raw.replace(/```(?:json)?/g, '').replace(/```/g, '').trim();
+  const start = cleaned.indexOf('{');
+  const end   = cleaned.lastIndexOf('}');
+  if (start === -1 || end === -1) return cleaned;
+  cleaned = cleaned.slice(start, end + 1);
+  // literal `...` 제거 (`, ...`, `... ,`, bare `...`)
+  cleaned = cleaned.replace(/,\s*\.\.\./g, '');
+  cleaned = cleaned.replace(/\.\.\.\s*,/g, '');
+  cleaned = cleaned.replace(/\.\.\./g, '');
+  // trailing comma
+  cleaned = cleaned.replace(/,(\s*[}\]])/g, '$1');
+  // // 라인 코멘트
+  cleaned = cleaned.replace(/\/\/[^\n]*/g, '');
+  return cleaned;
+}
+
 function parseResult(raw: string): AiSelectResult {
   let parsed: Record<string, unknown> | null = null;
 
   try {
-    const cleaned = raw.replace(/```(?:json)?/g, '').replace(/```/g, '').trim();
-    const start = cleaned.indexOf('{');
-    const end   = cleaned.lastIndexOf('}');
-    if (start === -1 || end === -1) throw new Error('JSON not found in response');
-    parsed = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+    const cleaned = sanitizeJsonText(raw);
+    if (!cleaned.startsWith('{')) throw new Error('JSON not found in response');
+    parsed = JSON.parse(cleaned) as Record<string, unknown>;
   } catch (e) {
     throw new Error(`JSON not found in response: ${e instanceof Error ? e.message : e}`);
   }
@@ -540,6 +567,14 @@ EV_sell = P_drop × R_drop − (1 − P_drop) × R_continue − 0.1
 
   const evField = isAggressive ? `"ev":{"pWin":0.0,"rWin":0.0,"rLoss":0.0,"evPct":0.0},` : '';
 
+  // regime 통계 활용 가이드 — symbol block의 "과거 동일 regime" 라인을 어떻게 적용할지 명시
+  const regimeGuide = `## Regime 통계 활용 가이드
+- 종목별 데이터에 "과거 동일 regime (30일): N건 승률 X% / 평균 EV ±Y%" 줄이 있으면 confidence 조정 근거로 사용한다.
+  - 승률 ≥ 60% AND 평균 EV ≥ +0.5%: 같은 종류 신호가 검증된 환경 → confidence 5~10p 가산 가능
+  - 승률 ≤ 35% OR 평균 EV ≤ -0.5%: 같은 환경에서 과거 패턴 부진 → confidence 5~15p 차감 권장
+  - 30~60% 승률은 중립 — 가산/차감 없음
+- 통계 줄이 없으면(데이터 5건 미만) regime 신호 미적용, 다른 지표만으로 평가.`;
+
   return `당신은 암호화폐 퀀트 트레이더입니다. 아래 ${inputs.length}개 종목 각각에 대해 매매 후보 시그널이 생성되었습니다.
 **각 종목을 독립적으로 평가**하여 최적 시그널 하나를 선택하거나 모두 부적합하면 스킵하세요.
 
@@ -550,6 +585,8 @@ ${marketView}
 
 ## 수수료
 - 코인원: 매수 0.1% + 매도 0.1% = 왕복 0.2%. 매도 단계에선 매도 수수료(0.1%)만 차감.
+
+${regimeGuide}
 
 ${judgmentCriteria}
 
@@ -574,11 +611,9 @@ ${symbolBlocks}
 function parseBatchResult(raw: string, inputs: BatchSymbolInput[]): BatchResult {
   let parsed: { marketView?: string; decisions?: unknown[] };
   try {
-    const cleaned = raw.replace(/```(?:json)?/g, '').replace(/```/g, '').trim();
-    const start = cleaned.indexOf('{');
-    const end = cleaned.lastIndexOf('}');
-    if (start === -1 || end === -1) throw new Error('JSON not found');
-    parsed = JSON.parse(cleaned.slice(start, end + 1));
+    const cleaned = sanitizeJsonText(raw);
+    if (!cleaned.startsWith('{')) throw new Error('JSON not found');
+    parsed = JSON.parse(cleaned);
   } catch (e) {
     return { decisions: [], error: `parse failed: ${e instanceof Error ? e.message : e}` };
   }

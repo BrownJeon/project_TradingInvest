@@ -90,10 +90,55 @@ function StatusBadge({ ok, labelOk, labelNo }: { ok: boolean; labelOk: string; l
 
 type AnalystStyle = 'aggressive' | 'neutral' | 'stable';
 
-const STYLE_INFO: Record<AnalystStyle, { icon: string; label: string; rsi: string; cooldown: string; minProfit: string; coins: string }> = {
-  aggressive: { icon: '🔥', label: '공격적', rsi: 'RSI < 40 / > 60', cooldown: '15분',  minProfit: '0.15%', coins: '5억↑ top 40' },
-  neutral:    { icon: '⚖️', label: '중립적', rsi: 'RSI < 35 / > 65', cooldown: '30분',  minProfit: '0.25%', coins: '10억↑ top 30' },
-  stable:     { icon: '🛡️', label: '안정적', rsi: 'RSI < 28 / > 72', cooldown: '60분',  minProfit: '0.40%', coins: '30억↑ top 15' },
+interface StyleCardInfo {
+  icon: string;
+  label: string;
+  /** 한 줄 컨셉 */
+  tagline: string;
+  /** 핵심 파라미터 라인들 — 모바일 카드 한 줄씩 */
+  bullets: string[];
+}
+
+const STYLE_INFO: Record<AnalystStyle, StyleCardInfo> = {
+  aggressive: {
+    icon: '🔥',
+    label: '공격적',
+    tagline: '회전율 ↑ · 단기 1~24h 보유',
+    bullets: [
+      'RSI 매수<45 / 매도>55',
+      '쿨다운 5분',
+      '매수 신뢰 35% / 매도 30%',
+      'BTC+ETH 코어 20%+',
+      '종목당 24h 최대 3건',
+      '유니버스: 거래대금 상위',
+    ],
+  },
+  neutral: {
+    icon: '⚖️',
+    label: '중립적',
+    tagline: '중단기 1일~1주 보유',
+    bullets: [
+      'RSI 매수<35 / 매도>65',
+      '쿨다운 30분',
+      '매수 신뢰 55% / 매도 40%',
+      'BTC+ETH 코어 40%+',
+      '종목당 24h 최대 2건',
+      '유니버스: 시총 top 50',
+    ],
+  },
+  stable: {
+    icon: '🛡️',
+    label: '안정적',
+    tagline: '장기 1주~1달 보유',
+    bullets: [
+      'RSI 매수<28 / 매도>72',
+      '쿨다운 4시간',
+      '매수 신뢰 70% / 매도 50%',
+      'BTC+ETH 코어 60%+',
+      '종목당 24h 최대 1건',
+      '유니버스: 시총 top 200',
+    ],
+  },
 };
 
 export function SettingsPage() {
@@ -346,17 +391,24 @@ export function SettingsPage() {
                 flex: 1, padding: '12px 8px', borderRadius: 12, cursor: 'pointer',
                 border: `2px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
                 background: active ? 'rgba(251,191,36,.1)' : 'var(--bg2)',
-                textAlign: 'center', transition: 'all .15s',
+                textAlign: 'left', transition: 'all .15s',
               }}
             >
-              <div style={{ fontSize: 22, marginBottom: 4 }}>{info.icon}</div>
-              <div style={{ fontSize: 13, fontWeight: 700, color: active ? 'var(--accent)' : 'var(--text)', marginBottom: 6 }}>{info.label}</div>
-              <div style={{ fontSize: 10, color: 'var(--muted)', lineHeight: 1.7 }}>
-                <div>{info.rsi}</div>
-                <div>쿨다운 {info.cooldown}</div>
-                <div>최소익 {info.minProfit}</div>
-                <div style={{ marginTop: 2, fontSize: 9 }}>{info.coins}</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                <span style={{ fontSize: 22 }}>{info.icon}</span>
+                <span style={{ fontSize: 13, fontWeight: 700, color: active ? 'var(--accent)' : 'var(--text)' }}>{info.label}</span>
               </div>
+              <div style={{ fontSize: 10, color: 'var(--muted)', marginBottom: 6, fontStyle: 'italic' }}>
+                {info.tagline}
+              </div>
+              <ul style={{ margin: 0, padding: 0, listStyle: 'none', fontSize: 10, color: 'var(--muted)', lineHeight: 1.5 }}>
+                {info.bullets.map((b, i) => (
+                  <li key={i} style={{ paddingLeft: 6, position: 'relative' }}>
+                    <span style={{ position: 'absolute', left: 0 }}>·</span>
+                    {b}
+                  </li>
+                ))}
+              </ul>
             </button>
           );
         })}

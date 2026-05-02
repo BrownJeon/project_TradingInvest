@@ -317,6 +317,14 @@ async function setupDB(): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
 
+  // Phase 1B: tier 컬럼 추가 (StockInvest 역포팅) — core(시총 1~50, BTC/ETH 강제) / satellite(51~200) / speculative(외)
+  try {
+    await p.query(`
+      ALTER TABLE symbol_universe
+        ADD COLUMN tier ENUM('core','satellite','speculative') NOT NULL DEFAULT 'speculative' AFTER atr_pct
+    `);
+  } catch { /* 이미 존재 */ }
+
   // 종목별 변동성 → 적응형 interval 추천
   // ATR(14) / 종가 × 100 → atr_pct (percent 단위로 저장)
   // suggested_interval: 변동성 bucket 기준 (>=3% → 30m, <3% → 1h)
