@@ -29,6 +29,8 @@ function styleWith(overrides: Partial<StyleConfig> = {}): StyleConfig {
     holdingPeriodHours: { min: 1, max: 24 },
     targetProfitPct: 1.5,
     limitChasePct: 0.005,
+    trailingActivatePct: 1.5,
+    trailingDrawdownPct: 1.0,
     ...overrides,
   };
 }
@@ -118,6 +120,21 @@ describe('checkPortfolioStability', () => {
     });
     // 실질적으로 빈 포트폴리오 + BTC 매수 → core 100% → pass
     expect(result.verdict).toBe('pass');
+  });
+
+  test('avgPrice 부재 시 currentPrices(ticker) fallback 사용', async () => {
+    // BTC 보유 (avgPrice 없음, current 100M) + ATOM 매수 100K → core 비율 100M/(100M+100K) ≈ 99.9%
+    const result = await checkPortfolioStability({
+      symbol: 'KRW-ATOM',
+      side: 'buy',
+      amountKRW: 100_000,
+      style: styleWith({ btcEthCoreRatioMin: 0.50 }),
+      heldAmounts: new Map([
+        ['KRW-BTC', { qty: 1, avgPrice: undefined }], // avgPrice 없음
+      ]),
+      currentPrices: new Map([['KRW-BTC', 100_000_000]]),
+    });
+    expect(result.verdict).toBe('pass'); // BTC가 코어로 인식되어 비율 통과
   });
 });
 

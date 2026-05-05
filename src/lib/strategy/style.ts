@@ -52,7 +52,8 @@ export const STYLE_PRESETS: Record<AnalystStyle, StyleConfig> = {
     atrStopMult:         1.5,    // SI×1.5 (코인 변동성 3배 반영)
     minRWinPct:          0.7,
     universeSource:        'volume-top',
-    btcEthCoreRatioMin:    0.20,
+    // 0.20 → 0.10: 운영 24h 결과 19.9% < 20% 로 매수 89% 차단됨. 코어 비중은 권장만 하고 강하게 강제하지 않음.
+    btcEthCoreRatioMin:    0.10,
     maxPositionsPerSymbol: 3,
     holdingPeriodHours:    { min: 1, max: 24 },
     targetProfitPct:       1.5,
@@ -72,7 +73,8 @@ export const STYLE_PRESETS: Record<AnalystStyle, StyleConfig> = {
     atrStopMult:         2.5,    // SI×1.4 + 코인 변동성
     minRWinPct:          1.5,
     universeSource:        'top50',
-    btcEthCoreRatioMin:    0.40,
+    // 0.40 → 0.30: aggressive와 동일 사유로 완화. 중립은 적절한 코어 안전 마진 유지.
+    btcEthCoreRatioMin:    0.30,
     maxPositionsPerSymbol: 2,
     holdingPeriodHours:    { min: 24, max: 168 },
     targetProfitPct:       4.0,
@@ -92,7 +94,8 @@ export const STYLE_PRESETS: Record<AnalystStyle, StyleConfig> = {
     atrStopMult:         3.5,    // 장기 변동성 흡수
     minRWinPct:          3.0,
     universeSource:        'top200',
-    btcEthCoreRatioMin:    0.60,
+    // 0.60 → 0.50: stable 도 약간 완화. 안정 모드라 여전히 절반은 코어 권장.
+    btcEthCoreRatioMin:    0.50,
     maxPositionsPerSymbol: 1,
     holdingPeriodHours:    { min: 168, max: 720 },
     targetProfitPct:       8.0,

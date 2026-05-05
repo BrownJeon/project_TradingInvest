@@ -677,11 +677,69 @@ function parseBatchResult(raw: string, inputs: BatchSymbolInput[]): BatchResult 
   return { decisions, marketView: typeof parsed.marketView === 'string' ? parsed.marketView : undefined };
 }
 
-const BATCH_TIMEOUT_MS = 180000;
+// 180s → 300s: 로컬 LLM(home-m4-api/llama3) 응답 안정성 확보. 36h 운영에서 sell ai_failed 338건이 모두 'aborted' (timeout) 였음.
+const BATCH_TIMEOUT_MS = 300000;
+
+/**
+ * Stage 1 결정으로부터 BatchDecision 생성 (Hybrid 모드 전용).
+ * - pass     : 첫 번째 후보 1개 선택 (selectedIndex=0)
+ * - reject   : selectedIndex=-1 + skipCategory='ai_rejected'
+ */
+function buildBatchDecisionFromStage1(
+  input: BatchSymbolInput,
+  d: import('./ai-filter-stage1').Stage1Decision | undefined,
+): BatchDecision {
+  const confidencePct = Math.round((d?.confidence ?? 0.5) * 100);
+  if (!d || d.verdict === 'reject') {
+    return {
+      symbol: input.symbol,
+      selectedIndex: -1,
+      confidence: confidencePct,
+      reasoning: d?.reasoning ?? 'stage1 reject',
+      warnings: [],
+      skipCategory: 'ai_rejected',
+    };
+  }
+  const evPct = d.evEstimatePct;
+  return {
+    symbol: input.symbol,
+    selectedIndex: input.candidates.length > 0 ? 0 : -1,
+    confidence: confidencePct,
+    reasoning: `[stage1] ${d.reasoning}`,
+    warnings: [],
+    ev: { pWin: 0.55, rWin: Math.max(0.5, evPct + 1), rLoss: -1, evPct },
+  };
+}
+
+/** Stage 1 + Stage 2 결정을 단일 BatchResult로 병합. */
+function mergeStage1AndStage2(
+  allInputs: BatchSymbolInput[],
+  stage1: import('./ai-filter-stage1').Stage1Decision[],
+  stage2: BatchResult,
+): BatchResult {
+  const stage2Map = new Map(stage2.decisions.map(d => [d.symbol, d]));
+  const stage1Map = new Map(stage1.map(d => [d.symbol, d]));
+
+  const decisions: BatchDecision[] = allInputs.map(input => {
+    const s2 = stage2Map.get(input.symbol);
+    if (s2) return s2;
+    const s1 = stage1Map.get(input.symbol);
+    return buildBatchDecisionFromStage1(input, s1);
+  });
+
+  return {
+    decisions,
+    marketView: stage2.marketView,
+    error: stage2.error,
+  };
+}
 
 /**
  * 여러 종목의 후보를 **단일 CLI 호출**에 배열로 묶어 제출하고 심볼별 결정을 받는다.
  * 실패 시 error 필드에 메시지, decisions는 빈 배열.
+ *
+ * Hybrid 모드(provider==='hybrid'): 진입부에서 Stage 1(M4 Ollama) 광역 스크리닝 →
+ * pass/reject 즉시 결정, escalate만 Stage 2(Claude)로 전송. Stage 1 실패 시 legacy로 fallback.
  */
 export async function aiSelectSignalBatch(
   inputs: BatchSymbolInput[],
@@ -691,11 +749,58 @@ export async function aiSelectSignalBatch(
 ): Promise<BatchResult> {
   if (inputs.length === 0) return { decisions: [] };
 
-  const prompt = buildBatchPrompt(inputs, style, analystStyle, marketContext);
+  // === Hybrid 모드 인터셉트 ===
+  let escalateInputs: BatchSymbolInput[] = inputs;
+  let stage1Decisions: import('./ai-filter-stage1').Stage1Decision[] = [];
+  try {
+    const { getActiveProvider } = await import('@/lib/llm/provider');
+    const provider = await getActiveProvider();
+    if (provider === 'hybrid') {
+      const { runStage1Screen } = await import('./ai-filter-stage1');
+      try {
+        const stage1 = await runStage1Screen(inputs);
+        stage1Decisions = stage1.decisions;
+
+        const forceEscalateSymbols = new Set(
+          inputs.filter(i => (i.heldQty ?? 0) > 0).map(i => i.symbol),
+        );
+
+        escalateInputs = inputs.filter(i => {
+          if (forceEscalateSymbols.has(i.symbol)) return true;
+          const d = stage1.decisions.find(s => s.symbol === i.symbol);
+          return !d || d.verdict === 'escalate';
+        });
+
+        if (escalateInputs.length === 0) {
+          const decisions: BatchDecision[] = inputs.map(input => {
+            const d = stage1.decisions.find(s => s.symbol === input.symbol);
+            return buildBatchDecisionFromStage1(input, d);
+          });
+          console.log(`[ai-batch:hybrid] all ${inputs.length} symbols decided at stage1 — Claude skipped`);
+          return { decisions };
+        }
+        console.log(`[ai-batch:hybrid] stage1: ${inputs.length} → escalate ${escalateInputs.length} to Claude`);
+      } catch (e) {
+        const errMsg = e instanceof Error ? e.message : String(e);
+        console.warn(`[ai-batch:hybrid] stage1 실패 — legacy로 fallback: ${errMsg}`);
+        escalateInputs = inputs;
+        stage1Decisions = [];
+      }
+    }
+  } catch (e) {
+    console.warn(`[ai-batch:hybrid] provider 조회 실패: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  const prompt = buildBatchPrompt(escalateInputs, style, analystStyle, marketContext);
 
   try {
     const raw = await runLlm(prompt, BATCH_TIMEOUT_MS);
-    const result = parseBatchResult(raw, inputs);
+    const stage2Result = parseBatchResult(raw, escalateInputs);
+
+    const result: BatchResult =
+      stage1Decisions.length > 0 && escalateInputs.length < inputs.length
+        ? mergeStage1AndStage2(inputs, stage1Decisions, stage2Result)
+        : stage2Result;
     const minBuyConf = style?.minAiConfidence ?? 55;
     const minSellConf = style?.minSellAiConfidence ?? 40;
     const styleName = STYLE_LABEL[analystStyle] ?? '중립적';
@@ -746,7 +851,8 @@ export async function aiSelectSignal(
     : (style?.minAiConfidence ?? 55);
 
   try {
-    const raw    = await runLlm(prompt);
+    // BATCH와 동일하게 300s timeout (로컬 LLM 응답 안정성)
+    const raw    = await runLlm(prompt, BATCH_TIMEOUT_MS);
     const result = parseResult(raw);
     // 범위 초과 인덱스 보정
     if (result.selectedIndex >= candidates.length) result.selectedIndex = -1;

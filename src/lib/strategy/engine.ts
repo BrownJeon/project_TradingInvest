@@ -555,6 +555,7 @@ async function applyFilters(
   ctx: CollectedContext,
   analystStyle: AnalystStyle,
   heldAmounts: Map<string, HeldEntry>,
+  currentPrices?: Map<string, number>,
 ): Promise<{ needsAi: Candidate[]; regimeBucket: string | null }> {
   const pool = getPool();
   const { symbol, candidates, summary, aiCandles, ticker } = ctx;
@@ -602,6 +603,7 @@ async function applyFilters(
       amountKRW: cand.amountKRW,
       style: styleConfig,
       heldAmounts,
+      currentPrices,
     });
     if (decision.verdict === 'skip') {
       stabilitySkips++;
@@ -900,7 +902,10 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
       results.set(symbol, { symbol, signalsCreated: 0, error: ctx.error });
       continue;
     }
-    if (ctx.candidates.length === 0) {
+    // candidate 0건이라도 보유 종목이면 시나리오 청산(트레일링/시간만료/손절)을 위해 contexts에 포함.
+    // 미보유 + candidate 0건만 즉시 종료.
+    const isHeld = !!ctx.heldQty && ctx.heldQty > 0;
+    if (ctx.candidates.length === 0 && !isHeld) {
       results.set(symbol, { symbol, signalsCreated: 0, rawCandidates: 0 });
       continue;
     }
@@ -924,10 +929,16 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
   }
 
   // 2단계: 각 context에 prefilter + dedup 적용, AI 필요한 후보만 수집
+  // currentPrices: portfolio-stability의 avgPrice 부재 시 fallback용 (보유 가치 정확 평가)
+  const currentPrices = new Map<string, number>();
+  for (const c of contexts) {
+    if (c.ticker?.price && c.ticker.price > 0) currentPrices.set(c.symbol, c.ticker.price);
+  }
+
   const needsAiMap = new Map<string, { ctx: CollectedContext; needsAi: Candidate[]; regimeBucket: string | null }>();
   for (const ctx of contexts) {
     if (ctx.candidates.length === 0) continue;  // 손절 우회로 비워졌으면 스킵 (결과는 이미 set)
-    const { needsAi, regimeBucket } = await applyFilters(ctx, analystStyle, heldAmounts);
+    const { needsAi, regimeBucket } = await applyFilters(ctx, analystStyle, heldAmounts, currentPrices);
     if (needsAi.length === 0) {
       const prev = results.get(ctx.symbol);
       results.set(ctx.symbol, {
