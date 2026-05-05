@@ -52,9 +52,10 @@ export const STYLE_PRESETS: Record<AnalystStyle, StyleConfig> = {
     atrStopMult:         1.5,    // SI×1.5 (코인 변동성 3배 반영)
     minRWinPct:          0.7,
     universeSource:        'volume-top',
-    // 0.20 → 0.10: 운영 24h 결과 19.9% < 20% 로 매수 89% 차단됨. 코어 비중은 권장만 하고 강하게 강제하지 않음.
-    btcEthCoreRatioMin:    0.10,
-    maxPositionsPerSymbol: 3,
+    // 0.20 → 0.10 → 0.05: 보유 코어 9.5% 상태에서 10% 임계로 알트 매수 영구 차단. 5%로 추가 완화.
+    btcEthCoreRatioMin:    0.05,
+    // 3 → 5: BCH/BTC/XRP/HBAR 등 10개 종목이 24h 한도 도달해 매수 시그널 80% 차단. 분할매수 여유 확대.
+    maxPositionsPerSymbol: 5,
     holdingPeriodHours:    { min: 1, max: 24 },
     targetProfitPct:       1.5,
     limitChasePct:         0.005,

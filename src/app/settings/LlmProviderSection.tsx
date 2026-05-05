@@ -62,9 +62,26 @@ export function LlmProviderSection() {
   const [ragLookback, setRagLookback] = useState('7');
 
   const [activeProvider, setActiveProvider] = useState<Provider>('claude');
+  const [activeStage1Model, setActiveStage1Model] = useState<string>('');
+  const [activeM4Model, setActiveM4Model]         = useState<string>('');
   const [msg, setMsg] = useState<string | null>(null);
   const [testing, setTesting]       = useState(false);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
+  // Health probe (cold start / warm / 권장 timeout)
+  const [probing, setProbing] = useState(false);
+  const [autoProbeMsg, setAutoProbeMsg] = useState<string | null>(null);
+  const [probe, setProbe] = useState<{
+    activeModel?: string;
+    cached?: { coldMs?: number | null; warmMs?: number | null; vramMb?: number | null; measuredAt?: string;
+               recommendedTimeoutMs?: number; recommendedEvalIntervalMin?: number };
+  } | null>(null);
+
+  // Health probe 캐시 로드
+  useEffect(() => {
+    fetch('/api/settings/llm-health').then(r => r.json()).then(d => {
+      if (d.ok) setProbe({ activeModel: d.activeModel, cached: d.cached });
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     fetch('/api/settings/llm-provider')
@@ -74,11 +91,17 @@ export function LlmProviderSection() {
         setProvider(d.active.provider);
         setActiveProvider(d.active.provider);
         if (d.active.homeM4ApiBase)             setM4Base(d.active.homeM4ApiBase);
-        if (d.active.homeM4ApiModel)            setM4Model(d.active.homeM4ApiModel);
+        if (d.active.homeM4ApiModel) {
+          setM4Model(d.active.homeM4ApiModel);
+          setActiveM4Model(d.active.homeM4ApiModel);
+        }
         if (d.active.homeM4ApiTemperature != null) setM4Temp(String(d.active.homeM4ApiTemperature));
         setApiKeySet(d.env?.AI_API_KEY_set === 'yes');
         // Phase AB
-        if (d.active.stage1Model)        setStage1Model(d.active.stage1Model);
+        if (d.active.stage1Model) {
+          setStage1Model(d.active.stage1Model);
+          setActiveStage1Model(d.active.stage1Model);
+        }
         if (d.active.stage1TimeoutMs != null) setStage1Timeout(String(d.active.stage1TimeoutMs));
         if (d.active.ragEnabled != null) setRagEnabled(!!d.active.ragEnabled);
         if (d.active.ragTopKSignals != null) setRagTopKSignals(String(d.active.ragTopKSignals));
@@ -150,6 +173,21 @@ export function LlmProviderSection() {
       setActiveProvider(json.active.provider);
       setMsg('✓ 저장됨 — 다음 cron tick부터 적용');
       setTimeout(() => setMsg(null), 3000);
+
+      // 모델이 변경됐으면 health probe 자동 실행 (warm only — 빠름).
+      // cold 측정은 1~3분 소요라 사용자가 명시 클릭하도록 둠.
+      const newStage1 = (provider === 'hybrid' ? (stage1Model.trim() || 'glm-4.7-flash') : '');
+      const newM4    = (provider === 'home-m4-api' ? m4Model.trim() : '');
+      const stage1Changed = newStage1 && newStage1 !== activeStage1Model;
+      const m4Changed     = newM4 && newM4 !== activeM4Model;
+      if (stage1Changed || m4Changed) {
+        setAutoProbeMsg(`🩺 모델 변경 감지 — health probe 자동 측정 중...`);
+        runProbe(false).then(() => {
+          setAutoProbeMsg(null);
+          if (stage1Changed) setActiveStage1Model(newStage1);
+          if (m4Changed) setActiveM4Model(newM4);
+        }).catch(() => setAutoProbeMsg('⚠ 자동 probe 실패 — 수동으로 실행'));
+      }
     } catch (e) {
       setMsg(`⚠ 저장 실패: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -157,11 +195,41 @@ export function LlmProviderSection() {
     }
   };
 
+  const runProbe = async (withCold: boolean) => {
+    setProbing(true);
+    try {
+      const res = await fetch('/api/settings/llm-health', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ withCold }),
+      });
+      const json = await res.json();
+      if (json.ok) {
+        setProbe({
+          activeModel: json.model,
+          cached: {
+            coldMs: json.coldMs, warmMs: json.warmMs, vramMb: json.vramMb,
+            measuredAt: json.measuredAt,
+            recommendedTimeoutMs: json.recommendedTimeoutMs,
+            recommendedEvalIntervalMin: json.recommendedEvalIntervalMin,
+          },
+        });
+      }
+    } finally { setProbing(false); }
+  };
+
   if (loading) {
     return <div style={{ padding: 16, color: 'var(--muted)', fontSize: 13 }}>AI 제공자 설정 불러오는 중...</div>;
   }
 
   const isDirty = provider !== activeProvider;
+  const recTimeoutMs = probe?.cached?.recommendedTimeoutMs;
+  const coldMs = probe?.cached?.coldMs;
+  const warmMs = probe?.cached?.warmMs;
+  const vramMb = probe?.cached?.vramMb;
+  const stage1TimeoutNum = Number(stage1Timeout);
+  const stage1Warning = recTimeoutMs != null && Number.isFinite(stage1TimeoutNum) && stage1TimeoutNum < recTimeoutMs;
+  const vramWarning = vramMb != null && vramMb > 20_000;
 
   return (
     <div style={{ background: 'var(--bg2)', borderRadius: 12, border: '1px solid var(--border)', overflow: 'hidden' }}>
@@ -224,12 +292,63 @@ export function LlmProviderSection() {
       {/* hybrid 세부 설정 — Phase AB */}
       {provider === 'hybrid' && (
         <div style={{ padding: '0 16px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <Field label="Stage 1 모델 (도메인 통합)" hint="default glm-4.7-flash. 도메인 fine-tune 후 stockinvest-* 로 변경.">
+          <Field label="Stage 1 모델 (도메인 통합)" hint="default glm-4.7-flash. 큰 모델은 cold start 길어 큐 누적 위험 — health probe로 측정 권장.">
             <input value={stage1Model} onChange={e => setStage1Model(e.target.value)} placeholder="glm-4.7-flash" style={inputStyle} />
           </Field>
-          <Field label="Stage 1 Timeout (ms)" hint="5000~120000">
+          <Field label="Stage 1 Timeout (ms)"
+            hint={recTimeoutMs != null
+              ? `권장 ≥ ${recTimeoutMs.toLocaleString()}ms (측정값 cold ${coldMs ?? '?'}ms × 1.5 / warm ${warmMs ?? '?'}ms × 5)`
+              : '5000~120000 — health probe 실행 시 권장값 자동 계산'}>
             <input type="number" value={stage1Timeout} onChange={e => setStage1Timeout(e.target.value)} style={{ ...inputStyle, width: 120 }} />
           </Field>
+          {stage1Warning && (
+            <div style={{ padding: '8px 10px', borderRadius: 6, fontSize: 11,
+              background: 'rgba(239,68,68,.1)', color: 'var(--down)',
+              border: '1px solid rgba(239,68,68,.4)' }}>
+              ⚠ Stage 1 Timeout({stage1TimeoutNum.toLocaleString()}ms) &lt; 권장({recTimeoutMs!.toLocaleString()}ms)
+              — Ollama 큐 누적 위험. 모델 cold start보다 짧으면 client abort 후 서버는 작업 계속 → 큐 폭증.
+            </div>
+          )}
+
+          {/* Health probe 패널 */}
+          <div style={{ marginTop: 6, padding: '10px 12px', borderRadius: 8,
+            background: 'var(--bg3)', border: '1px solid var(--border)' }}>
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>🩺 모델 응답시간 측정</div>
+            {autoProbeMsg && (
+              <div style={{ marginBottom: 6, padding: '6px 10px', borderRadius: 6, fontSize: 11,
+                background: autoProbeMsg.startsWith('⚠') ? 'rgba(239,68,68,.1)' : 'rgba(245,158,11,.1)',
+                color: autoProbeMsg.startsWith('⚠') ? 'var(--down)' : 'var(--accent)',
+                border: `1px solid ${autoProbeMsg.startsWith('⚠') ? 'rgba(239,68,68,.3)' : 'rgba(245,158,11,.3)'}` }}>
+                {autoProbeMsg}
+              </div>
+            )}
+            {probe?.cached?.measuredAt ? (
+              <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 8, lineHeight: 1.6 }}>
+                <div>모델: <code>{probe.activeModel ?? '-'}</code></div>
+                <div>cold start: <strong>{coldMs != null ? `${coldMs.toLocaleString()}ms` : '미측정'}</strong> · warm: <strong>{warmMs != null ? `${warmMs.toLocaleString()}ms` : '미측정'}</strong></div>
+                <div>VRAM 사용: <strong style={{ color: vramWarning ? 'var(--down)' : undefined }}>{vramMb != null ? `${vramMb.toLocaleString()}MB` : '?'}</strong>
+                  {vramWarning && <span style={{ color: 'var(--down)' }}> ⚠ M4 한도 초과 추정</span>}</div>
+                <div>권장 timeout: <strong>{recTimeoutMs?.toLocaleString() ?? '?'}ms</strong> · 권장 평가주기: <strong>{probe.cached.recommendedEvalIntervalMin ?? '?'}분</strong></div>
+                <div style={{ color: 'var(--muted)', marginTop: 2 }}>측정: {new Date(probe.cached.measuredAt).toLocaleString('ko-KR')}</div>
+              </div>
+            ) : (
+              <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 8 }}>아직 측정 이력 없음. 실행해 권장값 산출.</div>
+            )}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button onClick={() => runProbe(false)} disabled={probing}
+                style={{ padding: '6px 12px', borderRadius: 6, fontSize: 12,
+                  background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)',
+                  cursor: probing ? 'not-allowed' : 'pointer', opacity: probing ? 0.6 : 1 }}>
+                {probing ? '측정 중...' : '🌡️ Warm만 (빠름)'}
+              </button>
+              <button onClick={() => runProbe(true)} disabled={probing}
+                style={{ padding: '6px 12px', borderRadius: 6, fontSize: 12,
+                  background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)',
+                  cursor: probing ? 'not-allowed' : 'pointer', opacity: probing ? 0.6 : 1 }}>
+                {probing ? '측정 중...' : '❄️ Cold + Warm (정확, 1~3분 소요)'}
+              </button>
+            </div>
+          </div>
 
           <div style={{ marginTop: 6, padding: '10px 12px', borderRadius: 8, background: 'var(--bg3)', border: '1px solid var(--border)' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>

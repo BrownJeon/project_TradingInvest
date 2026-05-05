@@ -149,6 +149,16 @@ export function SettingsPage() {
   const [loading, setLoading]             = useState(true);
   const [saveState, setSaveState]         = useState<SaveState>('idle');
   const [isDirty, setIsDirty]             = useState(false);
+  const [recIntervalMin, setRecIntervalMin] = useState<number | null>(null);
+
+  // LLM probe 권장 평가 주기
+  useEffect(() => {
+    fetch('/api/settings/llm-health').then(r => r.json()).then(d => {
+      if (d.ok && d.cached?.recommendedEvalIntervalMin != null) {
+        setRecIntervalMin(d.cached.recommendedEvalIntervalMin);
+      }
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     Promise.all([
@@ -438,21 +448,40 @@ export function SettingsPage() {
         </div>
 
         {/* Global interval — applies to all strategies */}
-        {strategies.length > 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
-            <div>
-              <div style={{ fontSize: 14 }}>평가 주기</div>
-              <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>모든 전략에 동일 적용</div>
-            </div>
-            <MinutesInput
-              value={strategies[0].backtestIntervalM}
-              onChange={v => {
-                setStrategies(prev => prev.map(s => ({ ...s, backtestIntervalM: v })));
-                setIsDirty(true);
-              }}
-            />
-          </div>
-        )}
+        {strategies.length > 0 && (() => {
+          const cur = strategies[0].backtestIntervalM;
+          const intervalWarning = recIntervalMin != null && cur < recIntervalMin;
+          return (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: intervalWarning ? 'none' : '1px solid var(--border)' }}>
+                <div>
+                  <div style={{ fontSize: 14 }}>평가 주기</div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+                    모든 전략에 동일 적용
+                    {recIntervalMin != null && ` · 권장 ≥ ${recIntervalMin}분`}
+                  </div>
+                </div>
+                <MinutesInput
+                  value={cur}
+                  onChange={v => {
+                    setStrategies(prev => prev.map(s => ({ ...s, backtestIntervalM: v })));
+                    setIsDirty(true);
+                  }}
+                />
+              </div>
+              {intervalWarning && (
+                <div style={{ padding: '8px 16px 12px', borderBottom: '1px solid var(--border)' }}>
+                  <div style={{ padding: '8px 10px', borderRadius: 6, fontSize: 11,
+                    background: 'rgba(239,68,68,.08)', color: 'var(--down)',
+                    border: '1px solid rgba(239,68,68,.3)' }}>
+                    ⚠ 평가 주기({cur}분) &lt; LLM 응답시간 기반 권장({recIntervalMin}분)
+                    — Ollama 큐 누적 위험. 설정에서 LLM 모델 health probe 결과 확인.
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()}
 
       </div>
 

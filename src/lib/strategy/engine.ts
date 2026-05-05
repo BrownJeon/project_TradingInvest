@@ -18,6 +18,7 @@ import {
   type SkipCategory,
 } from '@/lib/strategy/ai-filter';
 import { prefilterCandidate } from '@/lib/strategy/ai-prefilter';
+import { formatSkipReason, formatPrefilterReason } from '@/lib/strategy/skip-reason-formatter';
 import { buildRegimeBucket, lookupRecentSkip, getRegimePerformance } from '@/lib/strategy/ai-dedup';
 import { checkPortfolioStability } from '@/lib/strategy/portfolio-stability';
 import { fetchCryptoMacro } from '@/lib/strategy/macro-crypto';
@@ -285,16 +286,34 @@ async function collectCandidates(
     const rawSignals = meta.fn({ strategyId: id, symbol, candles, ticker, amountKRW, style });
 
     for (const sig of rawSignals) {
-      if (sig.side === 'buy' && heldAmounts.has(symbol)) continue;
-      if (sig.side === 'sell' && !heldAmounts.has(symbol)) continue;
-      if (sig.side === 'buy' && hasRecentSell) continue;
-      if (sig.side === 'sell' && hasRecentSellSubmitted) continue;  // 매도 dedup
+      // Silent skip 들 — 사용자 가시성 위해 console.log 로 한국어 사유 표시.
+      // signals 테이블 INSERT 는 안 함 (룰 신호 자체가 무효라 기록 의미 약함).
+      // 단, 매도 시그널이 차단되면 중요하니 console 로 명확히 표시.
+      if (sig.side === 'buy' && heldAmounts.has(symbol)) {
+        // 이미 보유 — 분할매수는 portfolio_stability 가드에서 처리. 여기는 원천 차단.
+        continue;
+      }
+      if (sig.side === 'sell' && !heldAmounts.has(symbol)) {
+        console.log(`[sell-blocked] ${symbol} 미보유 — 매도할 수량 없음 (룰: ${id})`);
+        continue;
+      }
+      if (sig.side === 'buy' && hasRecentSell) {
+        // 재매수 쿨다운 — 흔하므로 로그 생략
+        continue;
+      }
+      if (sig.side === 'sell' && hasRecentSellSubmitted) {
+        console.log(`[sell-blocked] ${symbol} 최근 60분 내 매도 시그널 이미 발화됨 (중복 방지, 룰: ${id})`);
+        continue;
+      }
 
       if (sig.side === 'sell') {
         const entry = heldAmounts.get(symbol)!;
         const heldQty = entry.qty;
         const heldValue = Math.round(heldQty * (ticker.price ?? 0));
-        if (heldValue < sig.amountKRW) continue;
+        if (heldValue < sig.amountKRW) {
+          console.log(`[sell-blocked] ${symbol} 보유 가치 ${heldValue.toLocaleString('ko-KR')} KRW < 매도 요청 ${sig.amountKRW.toLocaleString('ko-KR')} KRW (룰: ${id})`);
+          continue;
+        }
         candidates.push({ ...sig, strategyId: id, quantity: heldQty, amountKRW: heldValue });
       } else {
         candidates.push({ ...sig, strategyId: id });
@@ -574,8 +593,11 @@ async function applyFilters(
       }
     }
     for (const { cand, reason } of skipped) {
+      // reason 형식: "<reason_key>: <detail>"
+      const [reasonKey, ...detailParts] = reason.split(':');
+      const detail = detailParts.join(':').trim();
       await insertSkipAuditPool(pool, cand, symbol, ticker.price, {
-        reasoning: `[rule_prefilter] ${reason}`,
+        reasoning: formatPrefilterReason(reasonKey.trim(), detail, cand.side),
         category: 'rule_prefilter',
         confidence: 0,
       });
@@ -607,8 +629,13 @@ async function applyFilters(
     });
     if (decision.verdict === 'skip') {
       stabilitySkips++;
+      const reasonKor = decision.reason === 'core_ratio_below_min'
+        ? '코어(BTC+ETH 또는 시총50위) 비율 미달'
+        : decision.reason === 'max_positions_exceeded'
+          ? '24h 종목당 매수 한도 초과'
+          : (decision.reason ?? '안전성 가드');
       await insertSkipAuditPool(pool, cand, symbol, ticker.price, {
-        reasoning: `[portfolio_stability] ${decision.reason}: ${decision.detail ?? ''}`.trim(),
+        reasoning: `[매수 포트폴리오 안전 가드] ${reasonKor} — ${decision.detail ?? ''}`.trim(),
         category: 'portfolio_stability',
         confidence: 0,
       });
@@ -639,8 +666,9 @@ async function applyFilters(
     );
     if (hit.hit && hit.prev) {
       dedupHits++;
+      const sideKor = cand.side === 'sell' ? '매도' : '매수';
       await insertSkipAuditPool(pool, cand, symbol, ticker.price, {
-        reasoning: `[dedup_reuse] ${hit.prev.reasoning.slice(0, 200)}`,
+        reasoning: `[${sideKor} 중복 제거] 같은 시장 상태에서 최근 같은 결정 반복 — 재평가 생략 | 이전 사유: "${hit.prev.reasoning.slice(0, 150)}"`,
         category: 'dedup_reuse',
         confidence: hit.prev.confidence,
         warnings: hit.prev.warnings,
@@ -730,6 +758,11 @@ async function applyBatchDecisions(
   results: Map<string, EvalResult>,
 ): Promise<void> {
   const pool = getPool();
+  // 친화 메시지 포맷터를 위해 활성 스타일 조회 (1회)
+  const analystStyleForFmt = await getAnalystStyle();
+  const styleConfigForFmt = getStyleConfig(analystStyleForFmt);
+  const styleNameMap: Record<string, string> = { aggressive: '공격적', neutral: '중립적', stable: '안정적' };
+
   for (const d of batchDecisions) {
     const entry = needsAiMap.get(d.symbol);
     if (!entry) continue;
@@ -737,9 +770,19 @@ async function applyBatchDecisions(
 
     if (d.selectedIndex === -1 || d.skipCategory === 'ai_failed') {
       for (const sig of needsAi) {
+        const cat = d.skipCategory ?? 'ai_rejected';
+        const minConf = sig.side === 'sell' ? styleConfigForFmt.minSellAiConfidence : styleConfigForFmt.minAiConfidence;
+        const friendlyReason = formatSkipReason({
+          category: cat,
+          side: sig.side,
+          confidence: d.confidence,
+          rawReasoning: d.reasoning,
+          minConfidence: minConf,
+          styleName: styleNameMap[analystStyleForFmt] ?? analystStyleForFmt,
+        });
         await insertSkipAuditPool(pool, sig, d.symbol, ctx.ticker.price, {
-          reasoning: `[${d.skipCategory ?? 'ai_rejected'}:${d.confidence}%] ${d.reasoning}`,
-          category: d.skipCategory ?? 'ai_rejected',
+          reasoning: friendlyReason,
+          category: cat,
           confidence: d.confidence,
           warnings: d.warnings,
           ev: d.ev,
@@ -803,10 +846,18 @@ async function fallbackPerSymbol(
       const aiResult = await aiSelectSignal(symbol, needsAi, ctx.aiCandles, ctx.ticker, style, analystStyle);
 
       if (aiResult.selectedIndex === -1) {
+        const cat = aiResult.skipCategory ?? 'ai_rejected';
+        const styleNameMap: Record<string, string> = { aggressive: '공격적', neutral: '중립적', stable: '안정적' };
         for (const sig of needsAi) {
+          const minConf = sig.side === 'sell' ? style.minSellAiConfidence : style.minAiConfidence;
+          const friendlyReason = formatSkipReason({
+            category: cat, side: sig.side, confidence: aiResult.confidence,
+            rawReasoning: aiResult.reasoning,
+            minConfidence: minConf, styleName: styleNameMap[analystStyle] ?? analystStyle,
+          });
           await insertSkipAuditPool(pool, sig, symbol, ctx.ticker.price, {
-            reasoning: `[${aiResult.skipCategory ?? 'ai_rejected'}:${aiResult.confidence}%] ${aiResult.reasoning}`,
-            category: aiResult.skipCategory ?? 'ai_rejected',
+            reasoning: friendlyReason,
+            category: cat,
             confidence: aiResult.confidence,
             warnings: aiResult.warnings,
             ev: aiResult.ev,
@@ -837,8 +888,9 @@ async function fallbackPerSymbol(
     } else {
       skippedCount++;
       for (const sig of needsAi) {
+        const sideKor = sig.side === 'sell' ? '매도' : '매수';
         await insertSkipAuditPool(pool, sig, symbol, ctx.ticker.price, {
-          reasoning: `[ai_failed] 배치 실패 + 비보유 → 다음 tick 재시도. ${reason}`,
+          reasoning: `[${sideKor} AI 호출 실패] AI 응답을 받지 못해 다음 평가 주기에 재시도 — ${reason}`,
           category: 'ai_failed',
           confidence: 0,
           regimeBucket: regimeBucket ?? undefined,

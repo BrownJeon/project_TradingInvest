@@ -300,7 +300,11 @@ ${judgmentCriteria}
 
 selectedIndex에 선택할 시그널 번호(0~${candidates.length - 1})를 입력하거나, 모두 부적합하면 -1을 입력하세요.
 반드시 JSON 형식으로만 응답하세요:
-${outputSpec}`;
+${outputSpec}
+
+## 언어 규칙 (필수)
+- "reasoning", "warnings" 모든 텍스트는 **반드시 한국어로만** 작성
+- 영어/중국어(中文)/일본어 사용 금지 — 위반 시 응답 무효`;
 }
 
 // LLM 호출은 src/lib/llm/provider.ts 의 runLlm() 사용.
@@ -597,15 +601,20 @@ ${symbolBlocks}
 반드시 아래 JSON 형식으로만 응답. 각 종목에 대해 독립적으로 판단:
 \`\`\`json
 {
-  "marketView": "시장 전반 한 줄 코멘트",
+  "marketView": "시장 전반 한 줄 코멘트 (반드시 한국어)",
   "decisions": [
-    { "symbol": "KRW-XXX", "selectedIndex": 0, "confidence": 62, "reasoning": "한국어 근거", ${evField}"warnings": [] }
+    { "symbol": "KRW-XXX", "selectedIndex": 0, "confidence": 62, "reasoning": "반드시 한국어로만 작성", ${evField}"warnings": [] }
   ]
 }
 \`\`\`
 - selectedIndex: 각 종목 후보 배열의 인덱스 (0-based) 또는 모두 부적합 시 -1
 - decisions 배열은 제공된 ${inputs.length}개 종목 **모두** 포함
-- 심볼 누락 금지`;
+- 심볼 누락 금지
+
+## 언어 규칙 (필수)
+- "marketView", "reasoning", "warnings" 모든 텍스트는 **반드시 한국어로만** 작성
+- 영어/중국어(中文)/일본어 사용 금지 — 위반 시 응답 무효 처리
+- 예시: "RSI 과열 + 거래량 부족 → 매수 보류", "BB 상단 돌파 + 거래량 확장 → 추세 진입 적기"`;
 }
 
 function parseBatchResult(raw: string, inputs: BatchSymbolInput[]): BatchResult {
