@@ -26,7 +26,7 @@ export interface Stage1Result {
   elapsedMs: number;
 }
 
-const STAGE1_TIMEOUT_MS = 30_000;
+const STAGE1_TIMEOUT_MS_FALLBACK = 60_000; // DB stage1_timeout_ms 미설정 시 기본 60s
 const PASS_EV_MIN = 0.5;
 const PASS_CONF_MIN = 0.70;
 const REJECT_EV_MAX = -0.3;
@@ -186,9 +186,13 @@ export async function runStage1Screen(
 
   const prompt = await buildStage1Prompt(inputs);
 
+  // DB stage1_timeout_ms 값 우선 사용 (기본 60s — 이전 30s 고정값으로 abort 반복 발생)
+  const cfg = await getProviderConfig();
+  const timeoutMs = cfg.stage1TimeoutMs ?? STAGE1_TIMEOUT_MS_FALLBACK;
+
   const raw = await runLlmOnce(prompt, {
     stage: 1,
-    timeoutMs: STAGE1_TIMEOUT_MS,
+    timeoutMs,
     responseFormat: 'json',
   });
 

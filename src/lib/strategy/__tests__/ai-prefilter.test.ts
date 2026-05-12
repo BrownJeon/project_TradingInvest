@@ -43,7 +43,7 @@ function baseCandidate(overrides: Partial<Candidate> = {}): Candidate {
 describe('prefilterCandidate', () => {
   test('pass: normal buy candidate with healthy indicators', () => {
     const candles = Array.from({ length: 5 }, () => baseCandle());
-    const result = prefilterCandidate(baseCandidate(), baseSummary(), candles, 'neutral');
+    const result = prefilterCandidate(baseCandidate(), baseSummary(), candles);
     expect(result.verdict).toBe('pass');
   });
 
@@ -128,25 +128,12 @@ describe('prefilterCandidate', () => {
     expect(result.reason).toBe('rsi_extreme_counter');
   });
 
-  test('strong_counter_trend: buy in strong downtrend → skip (neutral) — 코인 임계 강화', () => {
+  test('strong_counter_trend: buy in strong downtrend → pass (단일성향: 항상 허용)', () => {
     const candles = Array.from({ length: 5 }, () => baseCandle());
     const result = prefilterCandidate(
       baseCandidate({ side: 'buy' }),
       baseSummary({ ema20: 94_000, ema60: 100_000, priceChange5: -11 }),
       candles,
-      'neutral',
-    );
-    expect(result.verdict).toBe('skip');
-    expect(result.reason).toBe('strong_counter_trend');
-  });
-
-  test('strong_counter_trend: disabled for aggressive style', () => {
-    const candles = Array.from({ length: 5 }, () => baseCandle());
-    const result = prefilterCandidate(
-      baseCandidate({ side: 'buy' }),
-      baseSummary({ ema20: 94_000, ema60: 100_000, priceChange5: -11 }),
-      candles,
-      'aggressive',
     );
     expect(result.verdict).toBe('pass');
   });

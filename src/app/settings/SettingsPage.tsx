@@ -26,6 +26,20 @@ interface SafetyData {
   volGuardPanicPct: number;
 }
 
+interface NotifySignalData {
+  autoSubmit: boolean;
+  pending: boolean;
+}
+
+interface ReportData {
+  enabled: boolean;
+  channel: 'slack' | 'telegram' | 'both' | 'none';
+  mode: 'rolling' | 'fixed';
+  intervalMin: number;
+  anchorKst: string | null;
+  lastSentAt: string | null;
+}
+
 interface ExchangeData {
   coinone: { configured: boolean };
 }
@@ -88,64 +102,13 @@ function StatusBadge({ ok, labelOk, labelNo }: { ok: boolean; labelOk: string; l
   );
 }
 
-type AnalystStyle = 'aggressive' | 'neutral' | 'stable';
-
-interface StyleCardInfo {
-  icon: string;
-  label: string;
-  /** 한 줄 컨셉 */
-  tagline: string;
-  /** 핵심 파라미터 라인들 — 모바일 카드 한 줄씩 */
-  bullets: string[];
-}
-
-const STYLE_INFO: Record<AnalystStyle, StyleCardInfo> = {
-  aggressive: {
-    icon: '🔥',
-    label: '공격적',
-    tagline: '회전율 ↑ · 단기 1~24h 보유',
-    bullets: [
-      'RSI 매수<45 / 매도>55',
-      '쿨다운 5분',
-      '매수 신뢰 35% / 매도 30%',
-      'BTC+ETH 코어 20%+',
-      '종목당 24h 최대 3건',
-      '유니버스: 거래대금 상위',
-    ],
-  },
-  neutral: {
-    icon: '⚖️',
-    label: '중립적',
-    tagline: '중단기 1일~1주 보유',
-    bullets: [
-      'RSI 매수<35 / 매도>65',
-      '쿨다운 30분',
-      '매수 신뢰 55% / 매도 40%',
-      'BTC+ETH 코어 40%+',
-      '종목당 24h 최대 2건',
-      '유니버스: 시총 top 50',
-    ],
-  },
-  stable: {
-    icon: '🛡️',
-    label: '안정적',
-    tagline: '장기 1주~1달 보유',
-    bullets: [
-      'RSI 매수<28 / 매도>72',
-      '쿨다운 4시간',
-      '매수 신뢰 70% / 매도 50%',
-      'BTC+ETH 코어 60%+',
-      '종목당 24h 최대 1건',
-      '유니버스: 시총 top 200',
-    ],
-  },
-};
 
 export function SettingsPage() {
   const [safety, setSafety]               = useState<SafetyData | null>(null);
+  const [notifySignal, setNotifySignal]   = useState<NotifySignalData>({ autoSubmit: true, pending: true });
+  const [report, setReport]               = useState<ReportData | null>(null);
   const [exchanges, setExchanges]         = useState<ExchangeData | null>(null);
   const [strategies, setStrategies]       = useState<StrategyItem[]>([]);
-  const [analystStyle, setAnalystStyle]   = useState<AnalystStyle>('neutral');
   const [loading, setLoading]             = useState(true);
   const [saveState, setSaveState]         = useState<SaveState>('idle');
   const [isDirty, setIsDirty]             = useState(false);
@@ -165,10 +128,14 @@ export function SettingsPage() {
       fetch('/api/settings/safety').then(r => r.json()),
       fetch('/api/settings/strategies').then(r => r.json()),
     ]).then(([safetyData, stratData]) => {
-      if (safetyData.ok) { setSafety(safetyData.safety); setExchanges(safetyData.exchanges); }
+      if (safetyData.ok) {
+        setSafety(safetyData.safety);
+        setExchanges(safetyData.exchanges);
+        if (safetyData.notifySignal) setNotifySignal(safetyData.notifySignal as NotifySignalData);
+        if (safetyData.report) setReport(safetyData.report as ReportData);
+      }
       if (stratData.ok) {
         setStrategies(stratData.strategies);
-        if (stratData.analystStyle) setAnalystStyle(stratData.analystStyle as AnalystStyle);
       }
     }).finally(() => setLoading(false));
   }, []);
@@ -183,6 +150,11 @@ export function SettingsPage() {
     setIsDirty(true);
   };
 
+  const updateReport = (delta: Partial<ReportData>) => {
+    setReport(prev => prev ? { ...prev, ...delta } : prev);
+    setIsDirty(true);
+  };
+
   const handleSave = useCallback(async () => {
     if (!safety) return;
     setSaveState('saving');
@@ -191,12 +163,18 @@ export function SettingsPage() {
         fetch('/api/settings/safety', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(safety),
-        }),
-        fetch('/api/settings/strategies', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ analystStyle }),
+          body: JSON.stringify({
+            ...safety,
+            notifySignalAutoSubmit: notifySignal.autoSubmit,
+            notifySignalPending:    notifySignal.pending,
+            ...(report ? {
+              reportEnabled:     report.enabled,
+              reportChannel:     report.channel,
+              reportMode:        report.mode,
+              reportIntervalMin: report.intervalMin,
+              reportAnchorKst:   report.anchorKst,
+            } : {}),
+          }),
         }),
         ...strategies.map(s =>
           fetch('/api/settings/strategies', {
@@ -212,7 +190,7 @@ export function SettingsPage() {
     } catch {
       setSaveState('idle');
     }
-  }, [safety, strategies, analystStyle]);
+  }, [safety, notifySignal, report, strategies]);
 
   if (loading) return <div style={{ textAlign: 'center', padding: 48, color: 'var(--muted)' }}>불러오는 중…</div>;
 
@@ -291,10 +269,10 @@ export function SettingsPage() {
           </div>
         </div>
 
-        {/* 1회 주문 최대 */}
+        {/* 1회 주문 최대 — % */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', borderBottom: '1px solid var(--border)' }}>
           <div>
-            <div style={{ fontSize: 14 }}>1회 주문 최대</div>
+            <div style={{ fontSize: 14 }}>1회 주문 최대 (%)</div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>포트폴리오 대비 % (0 = 무제한)</div>
           </div>
           <PosPctInput
@@ -303,10 +281,10 @@ export function SettingsPage() {
           />
         </div>
 
-        {/* 일일 누적 최대 */}
+        {/* 일일 누적 최대 — % */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', borderBottom: '1px solid var(--border)' }}>
           <div>
-            <div style={{ fontSize: 14 }}>일일 누적 최대</div>
+            <div style={{ fontSize: 14 }}>일일 누적 최대 (%)</div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>포트폴리오 대비 % (0 = 무제한)</div>
           </div>
           <PosPctInput
@@ -385,43 +363,6 @@ export function SettingsPage() {
           </div>
           <PctInput value={safety?.volGuardPanicPct ?? -7} onChange={v => update({ volGuardPanicPct: v })} />
         </div>
-      </div>
-
-      {/* Analyst Style */}
-      <SectionHeader title="투자 성향" />
-      <div style={{ display: 'flex', gap: 8 }}>
-        {(Object.keys(STYLE_INFO) as AnalystStyle[]).map(key => {
-          const info = STYLE_INFO[key];
-          const active = analystStyle === key;
-          return (
-            <button
-              key={key}
-              onClick={() => { setAnalystStyle(key); setIsDirty(true); }}
-              style={{
-                flex: 1, padding: '12px 8px', borderRadius: 12, cursor: 'pointer',
-                border: `2px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
-                background: active ? 'rgba(251,191,36,.1)' : 'var(--bg2)',
-                textAlign: 'left', transition: 'all .15s',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                <span style={{ fontSize: 22 }}>{info.icon}</span>
-                <span style={{ fontSize: 13, fontWeight: 700, color: active ? 'var(--accent)' : 'var(--text)' }}>{info.label}</span>
-              </div>
-              <div style={{ fontSize: 10, color: 'var(--muted)', marginBottom: 6, fontStyle: 'italic' }}>
-                {info.tagline}
-              </div>
-              <ul style={{ margin: 0, padding: 0, listStyle: 'none', fontSize: 10, color: 'var(--muted)', lineHeight: 1.5 }}>
-                {info.bullets.map((b, i) => (
-                  <li key={i} style={{ paddingLeft: 6, position: 'relative' }}>
-                    <span style={{ position: 'absolute', left: 0 }}>·</span>
-                    {b}
-                  </li>
-                ))}
-              </ul>
-            </button>
-          );
-        })}
       </div>
 
       {/* Strategy settings */}
@@ -513,6 +454,116 @@ export function SettingsPage() {
       {/* 알람 (채널 선택 + 연동 정보) */}
       <SectionHeader title="알람" />
       <NotifyChannelSection />
+
+      {/* 시그널 알람 on/off */}
+      <div style={{ background: 'var(--bg2)', borderRadius: 12, border: '1px solid var(--border)', overflow: 'hidden' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
+          <div>
+            <div style={{ fontSize: 14 }}>자동 제출 알람</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>시그널 자동 주문 체결 시 알람 발송</div>
+          </div>
+          <Toggle checked={notifySignal.autoSubmit} onChange={v => { setNotifySignal(s => ({ ...s, autoSubmit: v })); setIsDirty(true); }} />
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px' }}>
+          <div>
+            <div style={{ fontSize: 14 }}>승인 요청 알람</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>수동 승인 필요 시그널 발생 시 알람 발송</div>
+          </div>
+          <Toggle checked={notifySignal.pending} onChange={v => { setNotifySignal(s => ({ ...s, pending: v })); setIsDirty(true); }} />
+        </div>
+      </div>
+
+      {/* 정기 거래 리포트 */}
+      {report && (
+        <>
+          <SectionHeader title="정기 거래 리포트" />
+          <div style={{ background: 'var(--bg2)', borderRadius: 12, border: '1px solid var(--border)', overflow: 'hidden' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
+              <div>
+                <div style={{ fontSize: 14 }}>리포트 수신 활성화</div>
+                <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>분석 기간 거래·잔액 변동 자동 발송</div>
+              </div>
+              <Toggle checked={report.enabled} onChange={v => updateReport({ enabled: v })} />
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
+              <div style={{ fontSize: 14 }}>수신 채널</div>
+              <select
+                value={report.channel}
+                onChange={e => updateReport({ channel: e.target.value as ReportData['channel'] })}
+                style={{ background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px', color: 'var(--text)', fontSize: 14 }}
+              >
+                <option value="slack">Slack</option>
+                <option value="telegram">Telegram</option>
+                <option value="both">둘 다</option>
+                <option value="none">없음</option>
+              </select>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
+              <div style={{ fontSize: 14 }}>발송 방식</div>
+              <div style={{ display: 'flex', gap: 4, background: 'var(--bg3)', borderRadius: 8, padding: 2 }}>
+                {(['rolling', 'fixed'] as const).map(m => {
+                  const active = report.mode === m;
+                  return (
+                    <button
+                      key={m}
+                      onClick={() => updateReport({ mode: m })}
+                      style={{
+                        fontSize: 13, padding: '4px 12px', borderRadius: 6, border: 'none', cursor: 'pointer',
+                        background: active ? 'var(--accent)' : 'transparent',
+                        color: active ? '#fff' : 'var(--text)',
+                        fontWeight: active ? 700 : 400,
+                      }}
+                    >
+                      {m === 'rolling' ? '주기' : '고정'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {report.mode === 'rolling' ? (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px' }}>
+                <div style={{ fontSize: 14 }}>발송 간격</div>
+                <select
+                  value={report.intervalMin}
+                  onChange={e => updateReport({ intervalMin: Number(e.target.value) })}
+                  style={{ background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px', color: 'var(--text)', fontSize: 14 }}
+                >
+                  <option value={60}>1시간</option>
+                  <option value={180}>3시간</option>
+                  <option value={360}>6시간</option>
+                  <option value={720}>12시간</option>
+                  <option value={1440}>24시간</option>
+                </select>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px' }}>
+                <div>
+                  <div style={{ fontSize: 14 }}>고정 발송 시각 <span style={{ color: 'var(--down)' }}>*</span></div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>KST HH:MM — 콤마로 여러 시각 (예: 08:00, 17:00)</div>
+                </div>
+                <input
+                  type="text"
+                  value={report.anchorKst ?? ''}
+                  placeholder="08:00, 17:00"
+                  onChange={e => updateReport({ anchorKst: e.target.value })}
+                  onBlur={e => {
+                    const v = e.target.value.trim();
+                    updateReport({ anchorKst: v || '08:00' });  // 빈값 비허용 — 기본값 강제
+                  }}
+                  style={{
+                    background: 'var(--bg3)',
+                    border: `1px solid ${report.anchorKst?.trim() ? 'var(--border)' : 'var(--down)'}`,
+                    borderRadius: 6, padding: '6px 8px', color: 'var(--text)', fontSize: 14, width: 160, textAlign: 'right',
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </>
+      )}
 
       <div style={{ background: 'var(--bg2)', borderRadius: 12, padding: 14, border: '1px solid var(--border)', fontSize: 12, color: 'var(--muted)', lineHeight: 1.7 }}>
         실거래여부 / KILL_SWITCH / 주문 한도는 DB에 저장되어 서버 재시작 없이 즉시 반영됩니다.
@@ -786,6 +837,7 @@ function PosPctInput({ value, onChange }: { value: number; onChange: (v: number)
   );
 }
 
+/** 양수 KRW 입력 (주문 한도용: 0 = 무제한). 1,000원 단위 콤마 표시. */
 function PctInput({ value, onChange }: { value: number; onChange: (v: number) => void }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft]     = useState('');

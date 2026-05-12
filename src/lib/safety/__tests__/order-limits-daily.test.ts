@@ -88,4 +88,25 @@ describe('checkDailyMax', () => {
     expect(String(sql)).toMatch(/'blocked'/);
     expect(String(sql)).toMatch(/'cancelled'/);
   });
+
+  test('SQL이 side=buy 만 합산 — 매도는 일일 한도 점유 안 함 (checkOrderMax 와 일관)', async () => {
+    const query = mockPool(0);
+    await checkDailyMax(base, 50_000);
+    const [sql] = query.mock.calls[0];
+    expect(String(sql)).toMatch(/side\s*=\s*'buy'/);
+  });
+
+  test('매도 주문은 일일 한도 체크를 우회 — 청산 주문이 daily_limit으로 막히지 않음', async () => {
+    const query = mockPool(49_000);
+    const r = await checkDailyMax({ ...base, side: 'sell', amountKRW: 100_000 }, 50_000);
+    expect(r.ok).toBe(true);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  test('SQL이 pending 도 NOT IN — submitOrder self-double-count 방지', async () => {
+    const query = mockPool(0);
+    await checkDailyMax(base, 50_000);
+    const [sql] = query.mock.calls[0];
+    expect(String(sql)).toMatch(/'pending'/);
+  });
 });

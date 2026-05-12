@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { coinone } from '@/lib/exchanges/coinone';
 import { sendAlert } from '@/lib/notify';
 import { savePortfolioSnapshot, checkVolatilityGuard } from '@/lib/safety/volatility-guard';
+import { cancelStaleOrders } from '@/lib/safety/order-cancel-stale';
 
 export const dynamic = 'force-dynamic';
 
@@ -44,6 +45,16 @@ export async function POST(req: NextRequest) {
 
     await savePortfolioSnapshot(totalKRW, positions, 'hourly');
 
+    // 급락 보호기 평가 시점에 5분+ 미체결 주문 자동 취소 (사용자 정책 2026-05-09)
+    // 비동기 fire-and-forget — snapshot 응답에 영향 안 주기 위함.
+    let staleCancelSummary: { cancelled: number; failed: number; thresholdMin: number } | null = null;
+    try {
+      const r = await cancelStaleOrders();
+      staleCancelSummary = { cancelled: r.cancelled, failed: r.failed, thresholdMin: r.thresholdMin };
+    } catch (e) {
+      console.error('[portfolio-snapshot] cancelStaleOrders failed:', e);
+    }
+
     // 변동폭 가드 체크
     const volCheck = await checkVolatilityGuard();
     let action: string | null = null;
@@ -66,6 +77,7 @@ export async function POST(req: NextRequest) {
       positions: positions.length,
       volGuard: { level: volCheck.level ?? 'ok', changePct: volCheck.changePct },
       action,
+      staleCancel: staleCancelSummary,
     });
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);

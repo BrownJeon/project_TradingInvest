@@ -1,4 +1,4 @@
-import { lifoAvgPrice } from '../engine';
+import { lifoAvgPrice, netRemainingLots } from '../engine';
 
 describe('lifoAvgPrice', () => {
   test('단일 lot 전량 보유', () => {
@@ -64,5 +64,54 @@ describe('lifoAvgPrice', () => {
     const lots = Array.from({ length: 10 }, (_, i) => ({ price: 100 - i, qty: 1 }));
     const avg = lifoAvgPrice(lots, 3);
     expect(avg).toBe(99);
+  });
+});
+
+describe('netRemainingLots — 매도 LIFO 차감', () => {
+  test('완전 청산 사이클 후 신규 매수 — 옛 매수 lot 무시', () => {
+    // 5/3 buy 0.3 @ 660 → 5/3 sell 0.3 → 5/7 buy 1.0 @ 670 → 잔여는 5/7 buy만
+    const lots = netRemainingLots([
+      { side: 'buy',  price: 660, qty: 0.3 },
+      { side: 'sell', price: 0,   qty: 0.3 },
+      { side: 'buy',  price: 670, qty: 1.0 },
+    ]);
+    expect(lots).toEqual([{ price: 670, qty: 1.0 }]);
+  });
+
+  test('LIFO 매도 — 가장 최근 매수부터 차감', () => {
+    // buy 1.0 @ 100, buy 1.0 @ 200, sell 1.5 → 잔여 buy 0.5 @ 100
+    const lots = netRemainingLots([
+      { side: 'buy',  price: 100, qty: 1.0 },
+      { side: 'buy',  price: 200, qty: 1.0 },
+      { side: 'sell', price: 0,   qty: 1.5 },
+    ]);
+    expect(lots).toHaveLength(1);
+    expect(lots[0].price).toBe(100);
+    expect(lots[0].qty).toBeCloseTo(0.5, 8);
+  });
+
+  test('BCH 5/7 시나리오 — 옛 사이클 청산 후 LIFO avg=새 매수가', () => {
+    // 청산된 5/3 + 5/4 + 새 5/7 매수 두 건. heldQty=1.642 → avg=677500.
+    const remaining = netRemainingLots([
+      { side: 'buy',  price: 662500, qty: 0.302 },
+      { side: 'sell', price: 0,      qty: 0.302 },
+      { side: 'buy',  price: 657000, qty: 0.304 },
+      { side: 'sell', price: 0,      qty: 0.118 },
+      { side: 'sell', price: 0,      qty: 0.118 },
+      { side: 'buy',  price: 657000, qty: 0.304 },
+      { side: 'sell', price: 0,      qty: 0.373 },
+      { side: 'buy',  price: 677500, qty: 0.469 },
+      { side: 'buy',  price: 677500, qty: 1.173 },
+    ]);
+    const avg = lifoAvgPrice(remaining, 1.642);
+    expect(avg).toBeCloseTo(677500, 0);
+  });
+
+  test('매도 > 매수 (외부 입금분 매도) — 잔여 lots 없음', () => {
+    const lots = netRemainingLots([
+      { side: 'buy',  price: 100, qty: 1.0 },
+      { side: 'sell', price: 0,   qty: 2.0 },
+    ]);
+    expect(lots).toEqual([]);
   });
 });

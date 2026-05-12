@@ -6,7 +6,7 @@
  * processStopLossBypass 자체의 통합 동작은 DB·createSignal 의존이 커서 별도 e2e로.
  */
 import { highSinceEntry } from '../engine';
-import { STYLE_PRESETS } from '../style';
+import { DEFAULT_STYLE_CONFIG } from '../style';
 import type { Candle } from '@/lib/exchanges/types';
 
 function candle(ts: number, high: number, low = high - 1, close = high - 0.5): Candle {
@@ -48,74 +48,43 @@ describe('highSinceEntry', () => {
   });
 });
 
-describe('트레일링 스탑 발동 임계 (스타일별)', () => {
-  // 시나리오: 진입가 100,000, 고점, 현재가 → 발동 여부 검증
-  // 발동 조건: peakGainPct ≥ activate AND drawdownPct ≥ drawdown
-  function shouldTrigger(entry: number, peak: number, current: number, style: 'aggressive' | 'neutral' | 'stable'): boolean {
-    const cfg = STYLE_PRESETS[style];
+describe('트레일링 스탑 발동 임계 (단일 성향)', () => {
+  // activate=2.5%, drawdown=1.5% (DEFAULT_STYLE_CONFIG)
+  function shouldTrigger(entry: number, peak: number, current: number): boolean {
+    const { trailingActivatePct, trailingDrawdownPct } = DEFAULT_STYLE_CONFIG;
     const peakGainPct = ((peak - entry) / entry) * 100;
     const drawdownPct = ((peak - current) / peak) * 100;
-    return peakGainPct >= cfg.trailingActivatePct && drawdownPct >= cfg.trailingDrawdownPct;
+    return peakGainPct >= trailingActivatePct && drawdownPct >= trailingDrawdownPct;
   }
 
-  test('aggressive — +2% 도달 후 -1.2% 빠짐 → 발동 (activate 1.5%, drawdown 1.0%)', () => {
-    const entry = 100_000;
-    const peak = 102_000;        // +2%
-    const current = peak * 0.988; // peak에서 -1.2%
-    expect(shouldTrigger(entry, peak, current, 'aggressive')).toBe(true);
+  test('+3% 도달 후 -1.6% 빠짐 → 발동 (activate 2.5%, drawdown 1.5%)', () => {
+    expect(shouldTrigger(100_000, 103_000, 103_000 * 0.984)).toBe(true);
   });
 
-  test('aggressive — +2% 도달 후 -0.5%만 빠짐 → 미발동 (drawdown 1% 미달)', () => {
-    const entry = 100_000;
-    const peak = 102_000;
-    const current = peak * 0.995;
-    expect(shouldTrigger(entry, peak, current, 'aggressive')).toBe(false);
+  test('+3% 도달 후 -1.0%만 빠짐 → 미발동 (drawdown 1.5% 미달)', () => {
+    expect(shouldTrigger(100_000, 103_000, 103_000 * 0.99)).toBe(false);
   });
 
-  test('aggressive — +1% 도달 후 -2% 빠짐 → 미발동 (activate 1.5% 미달)', () => {
-    const entry = 100_000;
-    const peak = 101_000;
-    const current = peak * 0.98;
-    expect(shouldTrigger(entry, peak, current, 'aggressive')).toBe(false);
-  });
-
-  test('neutral — +5% 도달 후 -2.5% 빠짐 → 발동 (activate 4%, drawdown 2%)', () => {
-    expect(shouldTrigger(100_000, 105_000, 105_000 * 0.975, 'neutral')).toBe(true);
-  });
-
-  test('stable — +10% 도달 후 -3.5% 빠짐 → 발동 (activate 8%, drawdown 3%)', () => {
-    expect(shouldTrigger(100_000, 110_000, 110_000 * 0.965, 'stable')).toBe(true);
-  });
-
-  test('stable — +5% 도달 후 -5% 빠짐 → 미발동 (activate 8% 미달)', () => {
-    expect(shouldTrigger(100_000, 105_000, 105_000 * 0.95, 'stable')).toBe(false);
+  test('+2% 도달 후 -3% 빠짐 → 미발동 (activate 2.5% 미달)', () => {
+    expect(shouldTrigger(100_000, 102_000, 102_000 * 0.97)).toBe(false);
   });
 });
 
 describe('시간 만료(soft) 발동 조건', () => {
-  // 발동: heldHours ≥ holdingPeriodHours.max AND currentPrice < avgEntry
-  function shouldExpire(heldHours: number, currentPrice: number, avgEntry: number, style: 'aggressive' | 'neutral' | 'stable'): boolean {
-    const cfg = STYLE_PRESETS[style];
-    return heldHours >= cfg.holdingPeriodHours.max && currentPrice < avgEntry;
+  // holdingPeriodHours.max = 48 (DEFAULT_STYLE_CONFIG)
+  function shouldExpire(heldHours: number, currentPrice: number, avgEntry: number): boolean {
+    return heldHours >= DEFAULT_STYLE_CONFIG.holdingPeriodHours.max && currentPrice < avgEntry;
   }
 
-  test('aggressive 25h 보유 + 진입가 미만 → 발동', () => {
-    expect(shouldExpire(25, 99_500, 100_000, 'aggressive')).toBe(true);
+  test('50h 보유 + 진입가 미만 → 발동 (max=48h)', () => {
+    expect(shouldExpire(50, 99_500, 100_000)).toBe(true);
   });
 
-  test('aggressive 25h 보유 + 진입가 초과 → 미발동 (이익 중이면 보유)', () => {
-    expect(shouldExpire(25, 101_000, 100_000, 'aggressive')).toBe(false);
+  test('50h 보유 + 진입가 초과 → 미발동 (이익 중이면 보유)', () => {
+    expect(shouldExpire(50, 101_000, 100_000)).toBe(false);
   });
 
-  test('aggressive 23h 보유 + 진입가 미만 → 미발동 (만료 전)', () => {
-    expect(shouldExpire(23, 99_000, 100_000, 'aggressive')).toBe(false);
-  });
-
-  test('neutral 200h 보유 + 진입가 미만 → 발동 (max=168h)', () => {
-    expect(shouldExpire(200, 99_500, 100_000, 'neutral')).toBe(true);
-  });
-
-  test('stable 800h 보유 + 진입가 미만 → 발동 (max=720h)', () => {
-    expect(shouldExpire(800, 99_000, 100_000, 'stable')).toBe(true);
+  test('47h 보유 + 진입가 미만 → 미발동 (max=48h 미달)', () => {
+    expect(shouldExpire(47, 99_000, 100_000)).toBe(false);
   });
 });

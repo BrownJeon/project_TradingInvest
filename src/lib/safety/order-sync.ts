@@ -1,6 +1,7 @@
 import type { RowDataPacket } from 'mysql2';
 import { getPool } from '@/lib/db';
 import { getActiveOrders, getCompletedOrders } from '@/lib/exchanges/coinone';
+import { detectAndAlertChurn } from '@/lib/safety/churn-detector';
 
 interface PendingOrder extends RowDataPacket {
   id: number;
@@ -66,6 +67,7 @@ export async function syncPendingOrders(): Promise<{ synced: number; errors: str
           // 체결 완료
           await pool.query(`UPDATE orders SET status='filled' WHERE id=?`, [order.id]);
           synced++;
+          detectAndAlertChurn(order.symbol).catch(() => {});
         } else if (order.type !== 'market' && !activeOrderIds.has(eid)) {
           // 미체결 목록에도 없고 체결 목록에도 없으면 취소됨
           await pool.query(`UPDATE orders SET status='cancelled' WHERE id=?`, [order.id]);

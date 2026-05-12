@@ -45,6 +45,14 @@ const CATEGORY_LABEL: Record<SkipCategory, { label: string; explain: (a: FormatS
     label: '포트폴리오 안전 가드',
     explain: () => 'BTC+ETH 코어 비율 미달 또는 종목당 24h 매수 한도 초과로 차단',
   },
+  losing_position_block: {
+    label: '물타기 차단',
+    explain: () => '보유 평단 대비 -1% 이상 손실 — 추가매수 시 즉시 stop_loss 발동 우려로 차단',
+  },
+  market_state_neutral: {
+    label: '시장 상태 관망',
+    explain: () => '현재 지표 상태가 뚜렷한 진입 카테고리에 해당하지 않음 — 신호 대기',
+  },
 };
 
 /**

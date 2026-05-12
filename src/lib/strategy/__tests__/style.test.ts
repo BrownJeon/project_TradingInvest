@@ -1,62 +1,41 @@
-import { STYLE_PRESETS, type AnalystStyle, type StyleConfig } from '../style';
+import { DEFAULT_STYLE_CONFIG, type StyleConfig } from '../style';
 
-describe('STYLE_PRESETS — Phase 1A 신규 필드 정의', () => {
+describe('DEFAULT_STYLE_CONFIG — 단일 투자성향 (2026-05-09 단일화)', () => {
   const requiredFields: Array<keyof StyleConfig> = [
     'rsiBuyThreshold', 'rsiSellThreshold', 'rsiSellPriceMult',
     'minProfitMargin', 'rebuyCooldownMin',
     'minAiConfidence', 'minSellAiConfidence',
     'atrStopMult', 'minRWinPct',
-    // Phase 1A 신규
     'universeSource', 'btcEthCoreRatioMin', 'maxPositionsPerSymbol',
     'holdingPeriodHours', 'targetProfitPct', 'limitChasePct',
-    // 시나리오 청산 (트레일링 + 시간 만료)
-    'trailingActivatePct', 'trailingDrawdownPct',
+    'trailingActivatePct', 'trailingDrawdownPct', 'hardStopPct',
   ];
 
-  const styles: AnalystStyle[] = ['aggressive', 'neutral', 'stable'];
-
-  for (const style of styles) {
-    test(`${style} 프리셋이 모든 필드를 정의한다`, () => {
-      const cfg = STYLE_PRESETS[style];
-      for (const f of requiredFields) {
-        expect(cfg).toHaveProperty(f);
-        expect(cfg[f]).not.toBeUndefined();
-      }
-    });
-  }
-
-  test('매도 비대칭 — minSellAiConfidence < minAiConfidence (24/7 시장 매도 타이밍 우선)', () => {
-    for (const style of styles) {
-      const cfg = STYLE_PRESETS[style];
-      expect(cfg.minSellAiConfidence).toBeLessThan(cfg.minAiConfidence);
+  test('모든 필드가 정의된다', () => {
+    for (const f of requiredFields) {
+      expect(DEFAULT_STYLE_CONFIG).toHaveProperty(f);
+      expect(DEFAULT_STYLE_CONFIG[f]).not.toBeUndefined();
     }
   });
 
-  test('성향별 단조성 — aggressive → stable로 갈수록 신중', () => {
-    expect(STYLE_PRESETS.aggressive.minAiConfidence).toBeLessThan(STYLE_PRESETS.neutral.minAiConfidence);
-    expect(STYLE_PRESETS.neutral.minAiConfidence).toBeLessThan(STYLE_PRESETS.stable.minAiConfidence);
-    // BTC+ETH 코어 비율: aggressive 낮음 → stable 높음
-    expect(STYLE_PRESETS.aggressive.btcEthCoreRatioMin).toBeLessThan(STYLE_PRESETS.neutral.btcEthCoreRatioMin);
-    expect(STYLE_PRESETS.neutral.btcEthCoreRatioMin).toBeLessThan(STYLE_PRESETS.stable.btcEthCoreRatioMin);
-    // 종목당 동시 진입 한도: aggressive 많음 → stable 적음
-    expect(STYLE_PRESETS.aggressive.maxPositionsPerSymbol).toBeGreaterThan(STYLE_PRESETS.stable.maxPositionsPerSymbol);
-    // 보유 기간: aggressive 짧음 → stable 김
-    expect(STYLE_PRESETS.aggressive.holdingPeriodHours.max).toBeLessThan(STYLE_PRESETS.stable.holdingPeriodHours.min);
+  test('매도 AI confidence 임계 — 설정 의도 확인 (매수 40%, 매도 45%)', () => {
+    // 매도 confidence 를 매수보다 높게 설정: 손실 중 저신뢰 매도 자동제출 차단 (2026-05-11 정책)
+    expect(DEFAULT_STYLE_CONFIG.minAiConfidence).toBe(40);
+    expect(DEFAULT_STYLE_CONFIG.minSellAiConfidence).toBe(45);
   });
 
-  test('universeSource 분기값이 유효 enum 값', () => {
-    expect(STYLE_PRESETS.aggressive.universeSource).toBe('volume-top');
-    expect(STYLE_PRESETS.neutral.universeSource).toBe('top50');
-    expect(STYLE_PRESETS.stable.universeSource).toBe('top200');
+  test('트레일링 스탑 — drawdownPct < activatePct', () => {
+    expect(DEFAULT_STYLE_CONFIG.trailingDrawdownPct).toBeLessThan(DEFAULT_STYLE_CONFIG.trailingActivatePct);
+    expect(DEFAULT_STYLE_CONFIG.trailingActivatePct).toBeGreaterThan(0);
+    expect(DEFAULT_STYLE_CONFIG.trailingDrawdownPct).toBeGreaterThan(0);
   });
 
-  test('트레일링 스탑 — drawdown < activate (잘못된 설정 가드)', () => {
-    for (const style of styles) {
-      const cfg = STYLE_PRESETS[style];
-      // drawdown은 activate보다 작아야 의미 있음 (ex. +1.5% 도달 후 -1% 빠지면 매도)
-      expect(cfg.trailingDrawdownPct).toBeLessThan(cfg.trailingActivatePct);
-      expect(cfg.trailingActivatePct).toBeGreaterThan(0);
-      expect(cfg.trailingDrawdownPct).toBeGreaterThan(0);
-    }
+  test('universeSource 유효 값', () => {
+    expect(['volume-top', 'top50', 'top200']).toContain(DEFAULT_STYLE_CONFIG.universeSource);
+  });
+
+  test('ATR stop mult 범위 유효', () => {
+    expect(DEFAULT_STYLE_CONFIG.atrStopMult).toBeGreaterThanOrEqual(0.5);
+    expect(DEFAULT_STYLE_CONFIG.atrStopMult).toBeLessThanOrEqual(10);
   });
 });

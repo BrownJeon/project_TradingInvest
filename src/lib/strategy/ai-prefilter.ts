@@ -1,5 +1,4 @@
 import type { Candle } from '@/lib/exchanges/types';
-import type { AnalystStyle } from './style';
 import type { Candidate, MarketSummary } from './ai-filter';
 
 export type PrefilterReason =
@@ -33,7 +32,6 @@ export function prefilterCandidate(
   candidate: Candidate,
   summary: MarketSummary,
   candles: Candle[],
-  analystStyle: AnalystStyle,
 ): PrefilterDecision {
   const { side } = candidate;
   const { rsi14, ema20, ema60, atr14, currentPrice, priceChange5, volumeRatio } = summary;
@@ -62,13 +60,7 @@ export function prefilterCandidate(
     }
   }
 
-  // 4) 강한 하락 추세에서 매수 (공격 성향은 허용) — 코인 변동성 ↑ 반영
-  const isAggressive = analystStyle === 'aggressive';
-  if (!isAggressive && side === 'buy' && ema20 != null && ema60 != null) {
-    if (ema20 < ema60 * 0.95 && priceChange5 < -10) {
-      return { verdict: 'skip', reason: 'strong_counter_trend', detail: `EMA20<EMA60*0.95, p5=${priceChange5}%` };
-    }
-  }
+  // 4) 강한 하락 추세 매수 필터 — 투자성향 단일화로 항상 허용 (추후 다중 TF 필터로 대체 예정)
 
   // 5) Blow-off top — 코인은 50% 급등이 흔하므로 임계 상향
   if (side === 'buy' && rsi14 != null && priceChange5 > 50 && rsi14 > 80) {

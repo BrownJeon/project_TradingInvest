@@ -4,10 +4,11 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
 const TABS = [
-  { href: '/',          label: '대시보드', icon: '🏠' },
-  { href: '/strategy',  label: '전략',     icon: '🎯' },
-  { href: '/analytics', label: '분석',     icon: '📈' },
-  { href: '/settings',  label: '설정',     icon: '⚙️' },
+  { href: '/',          label: '홈',   icon: '🏠' },
+  { href: '/strategy',  label: '전략', icon: '🎯' },
+  { href: '/chat',      label: '채팅', icon: '💬' },
+  { href: '/analytics', label: '분석', icon: '📈' },
+  { href: '/settings',  label: '설정', icon: '⚙️' },
 ] as const;
 
 export function BottomTabs() {
@@ -33,13 +34,13 @@ const styles: Record<string, React.CSSProperties> = {
     height: 'calc(var(--nav-h) + var(--safe-bottom))',
     paddingBottom: 'var(--safe-bottom)',
     background: 'var(--bg2)', borderTop: '1px solid var(--border)',
-    display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)',
+    display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)',
     zIndex: 20,
   },
   btn: {
     display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
     gap: 2, fontSize: 10, fontWeight: 600, minHeight: 56,
   },
-  ic: { fontSize: 22, lineHeight: 1 },
+  ic: { fontSize: 20, lineHeight: 1 },
   label: {},
 };

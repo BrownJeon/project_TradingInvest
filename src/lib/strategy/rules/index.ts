@@ -6,6 +6,8 @@ import { rsiMacdReversal }   from './rsi-macd-reversal';
 import { bbSqueezeExpansion } from './bb-squeeze-expansion';
 import { rsiDivergence }     from './rsi-divergence';
 import { tripleConfirmation } from './triple-confirmation';
+import { priceBreakout }     from './price-breakout';
+import { volumeSurge }       from './volume-surge';
 
 export const STRATEGY_REGISTRY: Record<string, StrategyMeta> = {
   'rsi-oversold-v1':         { fn: rsiOversold,        interval: '30m', minCandles: 30, profile: 'mean-rev', topN: 3 },
@@ -15,4 +17,6 @@ export const STRATEGY_REGISTRY: Record<string, StrategyMeta> = {
   'bb-squeeze-expansion-v1': { fn: bbSqueezeExpansion, interval: '30m', minCandles: 30, profile: 'breakout', topN: 3 },
   'rsi-divergence-v1':       { fn: rsiDivergence,      interval: '30m', minCandles: 30, profile: 'mean-rev', topN: 3 },
   'triple-confirmation-v1':  { fn: tripleConfirmation, interval: '30m', minCandles: 30, profile: 'mean-rev', topN: 3 },
+  'price-breakout-v1':       { fn: priceBreakout,      interval: '30m', minCandles: 5,  profile: 'breakout', topN: 3 },
+  'volume-surge-v1':         { fn: volumeSurge,        interval: '30m', minCandles: 22, profile: 'breakout', topN: 3 },
 };

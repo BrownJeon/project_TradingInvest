@@ -26,7 +26,8 @@ import { refreshUniverse, getUniverseSymbols } from '@/lib/strategy/universe';
 import type { Candle, Ticker } from '@/lib/exchanges/types';
 import type { StrategyMeta } from './rules/types';
 import { STRATEGY_REGISTRY } from './rules';
-import { getAnalystStyle, getStyleConfig } from './style';
+import { getAnalystStyle, getStyleConfig, DEFAULT_STYLE_CONFIG } from './style';
+import { classifyMarketState, getRulesForState } from './market-state';
 import type { AnalystStyle, StyleConfig } from './style';
 
 interface StrategyRow extends RowDataPacket {
@@ -59,6 +60,7 @@ export interface RunAllResult {
 type ActiveStrategy = { id: string; meta: StrategyMeta };
 type Candidate = SignalInput & { strategyId: string };
 
+const RECENT_SELL_DEDUP_MIN = 60;
 
 interface HeldEntry {
   qty: number;
@@ -110,6 +112,39 @@ export function lifoAvgPrice(lots: Array<{ price: number; qty: number }>, heldQt
   return costSum / accumQty;
 }
 
+/**
+ * 시간 ASC 정렬된 buy/sell row 들을 LIFO 매칭하여 현재 net 보유의 cost basis lots 반환.
+ * 매도 발생 시 가장 최근 매수 lot 부터 차감 → 청산된 lot 이 평균 계산에 섞이는 버그 차단.
+ *
+ * 결과 lots 는 시간 DESC (가장 최근 매수가 [0]) 로 반환되어 lifoAvgPrice 와 호환.
+ */
+export function netRemainingLots(
+  rows: Array<{ side: 'buy'|'sell'; price: number; qty: number }>,
+): Array<{ price: number; qty: number }> {
+  const stack: Array<{ price: number; qty: number }> = [];
+  for (const r of rows) {
+    if (!Number.isFinite(r.qty) || r.qty <= 0) continue;
+    if (r.side === 'buy') {
+      if (!Number.isFinite(r.price) || r.price <= 0) continue;
+      stack.push({ price: r.price, qty: r.qty });
+    } else {
+      let toRemove = r.qty;
+      while (toRemove > 1e-12 && stack.length > 0) {
+        const top = stack[stack.length - 1];
+        if (top.qty <= toRemove + 1e-12) {
+          toRemove -= top.qty;
+          stack.pop();
+        } else {
+          top.qty -= toRemove;
+          toRemove = 0;
+        }
+      }
+      // toRemove 잔여(매도 > 매수)는 외부 입금 후 매도. 무시.
+    }
+  }
+  return stack.reverse();
+}
+
 async function loadAvgBuyPrices(heldQtys: Map<string, number>): Promise<Map<string, number>> {
   const result = new Map<string, number>();
   if (heldQtys.size === 0) return result;
@@ -117,38 +152,46 @@ async function loadAvgBuyPrices(heldQtys: Map<string, number>): Promise<Map<stri
     const pool = getPool();
     const symbols = [...heldQtys.keys()];
     const placeholders = symbols.map(() => '?').join(',');
-    // executions가 채워진 매수: 정밀한 체결가, executions가 없으면 orders.price/quantity로 fallback
-    // COALESCE로 둘 다 없는 경우 제외
+    // buy + sell 모두 가져와 시간 ASC LIFO 매칭으로 net 잔여 lots 추출.
+    // 매도가 평균 계산에서 차감되지 않아 청산된 lot 이 섞이던 버그 (D — holdings 정합성) fix.
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT o.symbol AS symbol,
+              o.side   AS side,
               CAST(COALESCE(e.price,    o.price)    AS DECIMAL(36,8))  AS price,
               CAST(COALESCE(e.quantity, o.quantity) AS DECIMAL(36,18)) AS quantity,
               COALESCE(e.executed_at, o.updated_at, o.created_at)      AS ts
        FROM orders o
        LEFT JOIN executions e ON e.order_id = o.id
-       WHERE o.side = 'buy'
-         AND o.status IN ('filled','partially_filled','accepted','executed')
+       WHERE o.side IN ('buy','sell')
+         AND o.status IN ('filled','partially_filled','executed')
          AND o.symbol IN (${placeholders})
-       ORDER BY o.symbol ASC, ts DESC, o.id DESC`,
+       ORDER BY o.symbol ASC, ts ASC, o.id ASC`,
       symbols,
     );
 
-    // 심볼별 매수 lot 묶기 (이미 시간 DESC 정렬됨)
-    const lotsBySymbol = new Map<string, Array<{ price: number; qty: number }>>();
+    // 심볼별 buy/sell row 묶기 (시간 ASC)
+    const rowsBySymbol = new Map<string, Array<{ side: 'buy'|'sell'; price: number; qty: number }>>();
     for (const r of rows) {
       const sym = String(r.symbol);
+      const side = String(r.side) as 'buy'|'sell';
       const price = Number(r.price);
       const qty = Number(r.quantity);
-      if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(qty) || qty <= 0) continue;
-      const list = lotsBySymbol.get(sym) ?? [];
-      list.push({ price, qty });
-      lotsBySymbol.set(sym, list);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+      const list = rowsBySymbol.get(sym) ?? [];
+      list.push({ side, price, qty });
+      rowsBySymbol.set(sym, list);
     }
 
-    // LIFO 누적: 보유수량만큼 가장 최근 매수부터 차감 (순수 함수 lifoAvgPrice)
-    for (const [sym, lots] of lotsBySymbol) {
+    for (const [sym, symRows] of rowsBySymbol) {
       const target = heldQtys.get(sym) ?? 0;
-      const avg = lifoAvgPrice(lots, target);
+      const remainingLots = netRemainingLots(symRows);
+      const netQty = remainingLots.reduce((s, l) => s + l.qty, 0);
+      // 거래소 reported heldQty 가 우리 net 보유보다 의미있게 크면(외부 입금 등) 평균가 미상 → null 반환.
+      // 시나리오 청산은 avgEntry null 시 적용 안 됨 (보수적).
+      if (netQty <= 0) continue;
+      if (target > netQty * 1.02) continue;  // 2% 마진 — 수수료/dust 차이는 허용
+      // heldQty 가 net 보다 작으면 (일부만 매도된 상태) 가장 최근 매수부터 LIFO 누적
+      const avg = lifoAvgPrice(remainingLots, Math.min(target, netQty));
       if (avg != null) result.set(sym, avg);
     }
   } catch { /* 빈 맵 fallback */ }
@@ -266,19 +309,27 @@ async function collectCandidates(
   // 매도 dedup — 최근 60분 내 같은 symbol에서 매도 시그널(auto_submitted/executed/accepted)이 이미 있으면
   // 새 매도 후보는 발화 차단. (24h analytics 결과: KRW-BTC에서 매 cron tick 동일 시그널이 179회 누적됨)
   // 보유 청산 후 다음 매수까지 60분 휴면이 코인 도메인에 적합 (style.rebuyCooldownMin과 동일 윈도우 사용).
-  const recentSellSubmittedCheck = await pool.query<RowDataPacket[]>(
-    `SELECT id FROM signals
-     WHERE symbol = ? AND side = 'sell'
-       AND status IN ('auto_submitted','executed','accepted','approved')
-       AND created_at > DATE_SUB(NOW(), INTERVAL 60 MINUTE)
-     LIMIT 1`,
-    [symbol],
-  );
-  const hasRecentSellSubmitted = (recentSellSubmittedCheck[0] as RowDataPacket[]).length > 0;
+  const hasRecentSellSubmitted = await hasRecentSubmittedSell(symbol, RECENT_SELL_DEDUP_MIN);
+
+  // ─── 시장 상태 분류 — 30m 캔들 먼저 fetch 해 지표 계산 후 활성 룰 결정 ───
+  // getCandlesFor 는 내부 캐시를 사용하므로 이후 같은 interval 재 fetch 는 API 미호출.
+  const preCandles = await getCandlesFor('30m', 30);
+  const preSummary = preCandles && preCandles.length >= 20
+    ? buildMarketSummary(preCandles, ticker) : null;
+  const marketState = preSummary ? classifyMarketState(preSummary) : null;
+  const activeRuleIds = marketState ? new Set(getRulesForState(marketState)) : null;
+
+  if (marketState === 'neutral') {
+    console.log(`[market-state] ${symbol} → neutral: 뚜렷한 진입 신호 없음 (관망)`);
+  } else if (marketState) {
+    console.log(`[market-state] ${symbol} → ${marketState}: 활성 룰 [${[...(activeRuleIds ?? [])].join(', ')}]`);
+  }
 
   const candidates: Candidate[] = [];
 
   for (const { id, meta } of strategies) {
+    // 시장 상태 필터 — 활성 룰 집합에 없으면 skip (데이터 부족 시 모든 룰 허용)
+    if (activeRuleIds !== null && !activeRuleIds.has(id)) continue;
     const effectiveInterval = await resolveInterval(meta.interval);
     const candles = await getCandlesFor(effectiveInterval, meta.minCandles);
     if (!candles || candles.length < meta.minCandles) continue;
@@ -313,6 +364,22 @@ async function collectCandidates(
         if (heldValue < sig.amountKRW) {
           console.log(`[sell-blocked] ${symbol} 보유 가치 ${heldValue.toLocaleString('ko-KR')} KRW < 매도 요청 ${sig.amountKRW.toLocaleString('ko-KR')} KRW (룰: ${id})`);
           continue;
+        }
+        // 정책 (2026-05-10): 일반 룰 매도는 평단가 대비 수수료 포함 손실이면 차단.
+        // 시나리오 청산(stop_loss·atr_stop·trailing·time_expiry)은 processStopLossBypass 에서 별도 처리.
+        // 왕복 수수료 0.2% 기준 → 현재가 ≥ 평단가 × 1.002 일 때만 일반 룰 매도 허용.
+        // avgPrice null 시에도 차단 (보수적) — null이면 평단 산출 불가 = 손실 여부 불명 = 시나리오 청산 대기.
+        if (ticker.price > 0) {
+          if (!entry.avgPrice || entry.avgPrice <= 0) {
+            console.log(`[sell-blocked] ${symbol} 평단가 산출 불가 — 일반 룰 매도 차단 (시나리오 청산 대기)`);
+            continue;
+          }
+          const breakEvenPrice = entry.avgPrice * 1.002;
+          if (ticker.price < breakEvenPrice) {
+            const pnlPct = ((ticker.price - entry.avgPrice) / entry.avgPrice * 100).toFixed(2);
+            console.log(`[sell-blocked] ${symbol} 손실 중 (평단 ${Math.round(entry.avgPrice).toLocaleString('ko-KR')} → 현재 ${Math.round(ticker.price).toLocaleString('ko-KR')}, ${pnlPct}%) — 일반 룰 매도 차단 (시나리오 청산 대기)`);
+            continue;
+          }
         }
         candidates.push({ ...sig, strategyId: id, quantity: heldQty, amountKRW: heldValue });
       } else {
@@ -381,24 +448,68 @@ async function getAvgEntryPrice(symbol: string): Promise<number | null> {
   }
 }
 
+async function hasRecentSubmittedSell(symbol: string, minutes = RECENT_SELL_DEDUP_MIN): Promise<boolean> {
+  const pool = getPool();
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT id FROM signals
+     WHERE symbol = ? AND side = 'sell'
+       AND status IN ('auto_submitted','executed','accepted','approved')
+       AND created_at > DATE_SUB(NOW(), INTERVAL ? MINUTE)
+     LIMIT 1`,
+    [symbol, minutes],
+  );
+  return rows.length > 0;
+}
+
 /**
- * 보유 코인의 가장 오래된 매수 시그널 시각 (status executed/auto_submitted/accepted/approved).
- * 시간 만료·트레일링 스탑의 "진입 시점" 기준으로 사용.
- * 데이터 부재 시 null — 시나리오 청산 미적용 (보수적).
+ * 현재 보유 포지션의 사이클 시작 시각.
+ * orders(filled buy/sell) 시간순 누적으로 보유수량이 0 → 양수로 전환된 가장 최근 buy 시각을 반환.
+ * 트레일링/시간만료 스탑의 "진입 시점" 기준. 보유 사이클이 끝났다 다시 시작되면 새 시각으로 갱신되어,
+ * 이전 사이클의 stale peak 가 trailing 발동을 즉시 일으키는 회전매매 버그를 방지.
+ *
+ * 데이터 부재 또는 보유=0 이면 null — 시나리오 청산 미적용 (보수적).
  */
 async function getEarliestEntryTime(symbol: string): Promise<Date | null> {
   const pool = getPool();
   try {
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT MIN(created_at) AS first_entry FROM signals
-       WHERE symbol = ? AND side = 'buy'
-         AND status IN ('executed','auto_submitted','accepted','approved')
-         AND created_at > DATE_SUB(NOW(), INTERVAL 30 DAY)`,
+      `SELECT created_at, side, quantity FROM orders
+       WHERE symbol = ? AND status = 'filled'
+         AND side IN ('buy','sell')
+         AND created_at > DATE_SUB(NOW(), INTERVAL 30 DAY)
+       ORDER BY created_at ASC, id ASC`,
       [symbol],
     );
-    const r = rows[0];
-    if (!r || !r.first_entry) return null;
-    return new Date(r.first_entry as string);
+    if (rows.length === 0) return null;
+    let running = 0;
+    let cyclePeak = 0;          // 현재 사이클 누적 매수량 최대치 (dust 비율 가드 기준)
+    let cycleStart: Date | null = null;
+    const EPS = 1e-8;
+    for (const r of rows as Array<{ created_at: Date | string; side: 'buy'|'sell'; quantity: number | string }>) {
+      const qty = Number(r.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+      if (r.side === 'buy') {
+        // 잔여 보유 dust(새 매수의 1% 미만)는 사이클 종료로 간주 — coin step 단위 dust 가 사이클 갱신을 막는 문제 방지.
+        const wasEffectivelyZero = running <= Math.max(EPS, qty * 0.01);
+        running += qty;
+        if (wasEffectivelyZero) {
+          cycleStart = new Date(r.created_at as string);
+          cyclePeak = running;
+        } else if (running > cyclePeak) {
+          cyclePeak = running;
+        }
+      } else {
+        running -= qty;
+        // sell 측 dust 가드 — 사이클 누적 매수의 1% 이하 잔여는 dust 로 간주해 사이클 종료.
+        // BTC 같은 큰 자산에서 sell 후 잔여가 EPS(1e-8)보다 크게 남아 cycleStart 가 30일 stale 되던 문제 차단.
+        if (running <= Math.max(EPS, cyclePeak * 0.01)) {
+          running = 0;
+          cyclePeak = 0;
+          cycleStart = null;
+        }
+      }
+    }
+    return cycleStart;
   } catch {
     return null;
   }
@@ -416,6 +527,57 @@ export function highSinceEntry(candles: Candle[], entryTime: Date): number | nul
     if (maxHigh == null || c.high > maxHigh) maxHigh = c.high;
   }
   return maxHigh;
+}
+
+/**
+ * position_state 테이블에서 심볼의 트레일링 peak(고점)을 조회.
+ * 없으면 null 반환.
+ */
+async function loadTrailingPeak(symbol: string): Promise<number | null> {
+  try {
+    const pool = getPool();
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT trailing_peak FROM position_state WHERE symbol = ? LIMIT 1',
+      [symbol],
+    );
+    if (rows.length === 0 || rows[0].trailing_peak == null) return null;
+    const val = Number(rows[0].trailing_peak);
+    return Number.isFinite(val) && val > 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * position_state 테이블에 트레일링 peak(고점)을 저장(INSERT OR UPDATE).
+ * 새 peak가 기존보다 낮으면 업데이트하지 않는다(단조 증가).
+ */
+async function saveTrailingPeak(symbol: string, newPeak: number): Promise<void> {
+  try {
+    const pool = getPool();
+    await pool.query(
+      `INSERT INTO position_state (symbol, trailing_peak, activated_at)
+       VALUES (?, ?, NOW())
+       ON DUPLICATE KEY UPDATE
+         trailing_peak = IF(VALUES(trailing_peak) > trailing_peak, VALUES(trailing_peak), trailing_peak),
+         updated_at = NOW()`,
+      [symbol, newPeak],
+    );
+  } catch {
+    // non-fatal — trailing stop은 다음 tick에서 재시도
+  }
+}
+
+/**
+ * position_state 테이블에서 심볼의 레코드를 삭제 (포지션 청산 후 정리).
+ */
+async function clearTrailingPeak(symbol: string): Promise<void> {
+  try {
+    const pool = getPool();
+    await pool.query('DELETE FROM position_state WHERE symbol = ?', [symbol]);
+  } catch {
+    // non-fatal
+  }
 }
 
 /**
@@ -445,41 +607,91 @@ async function processStopLossBypass(
   const currentPrice = ctx.ticker.price;
   const atr = ctx.summary?.atr14 ?? null;
 
+  // 진입 사이클 시각 — stop_loss/atr_stop 의 30분 가드 + trailing/time_expiry 의 entryTime 공통 사용.
+  const entryTime = await getEarliestEntryTime(ctx.symbol);
+  const heldMinutes = entryTime ? (Date.now() - entryTime.getTime()) / 60000 : Infinity;
+  const STOP_LOSS_MIN_HOLD_MIN = 30;  // 추가매수 직후 평단 인하 시간 부여 — 노이즈 즉시 청산 차단
+
   let isStopLoss = false;
   let trigger = '';
-  let exitKind: 'stop_loss' | 'atr_stop' | 'trailing_stop' | 'time_expiry_soft' | null = null;
+  let exitKind: 'stop_loss' | 'atr_stop' | 'trailing_stop' | 'time_expiry_soft' | 'target_profit' | null = null;
 
-  if (avgEntry != null && currentPrice < avgEntry * 0.98) {
+  // 30분 미만 보유 시 stop_loss/atr_stop 면제 — 물타기 직후 평단 미반영 상태에서 즉시 청산되는 패턴 차단.
+  // 큰 폭락은 vol_guard / KILL_SWITCH 가 백업.
+  const stopLossEnabled = heldMinutes >= STOP_LOSS_MIN_HOLD_MIN;
+
+  // 하드 손절 임계: style.hardStopPct (기본 1.5%) — DB override 가능
+  const hardStopThreshold = 1 - (style.hardStopPct / 100);
+  if (stopLossEnabled && avgEntry != null && currentPrice < avgEntry * hardStopThreshold) {
     const lossPct = ((currentPrice - avgEntry) / avgEntry) * 100;
     isStopLoss = true;
     exitKind = 'stop_loss';
-    trigger = `loss=${lossPct.toFixed(2)}% (entry=${Math.round(avgEntry).toLocaleString('ko-KR')}, current=${Math.round(currentPrice).toLocaleString('ko-KR')})`;
-  } else if (avgEntry != null && atr != null && currentPrice < avgEntry - atr * style.atrStopMult) {
-    isStopLoss = true;
-    exitKind = 'atr_stop';
-    trigger = `ATR stop (entry=${Math.round(avgEntry).toLocaleString('ko-KR')}, atr=${Math.round(atr)}, mult=${style.atrStopMult})`;
+    trigger = `loss=${lossPct.toFixed(2)}% (entry=${Math.round(avgEntry).toLocaleString('ko-KR')}, current=${Math.round(currentPrice).toLocaleString('ko-KR')}, hardStop=${style.hardStopPct}%)`;
+  } else if (stopLossEnabled && avgEntry != null && atr != null) {
+    // ATR 최소값 가드 — 잔잔한 종목(ATR < 진입가 × 0.5%) 의 micro 컷 방지.
+    const ATR_MIN_PCT = 0.015;  // 0.5% → 1.5% (2026-05-09): 손절선 -3.0%로 확장, 분봉 노이즈 흡수
+    const effectiveAtr = Math.max(atr, avgEntry * ATR_MIN_PCT);
+    const stopLine = avgEntry - effectiveAtr * style.atrStopMult;
+    if (currentPrice < stopLine) {
+      isStopLoss = true;
+      exitKind = 'atr_stop';
+      const guarded = effectiveAtr > atr ? ' (가드 적용)' : '';
+      trigger = `ATR stop (entry=${Math.round(avgEntry).toLocaleString('ko-KR')}, atr=${Math.round(effectiveAtr)}${guarded}, mult=${style.atrStopMult}, 손절선=${Math.round(stopLine).toLocaleString('ko-KR')})`;
+    }
   }
 
   // ─── 시나리오 청산 (트레일링 스탑 / 시간 만료) ───
   // 손절 미발동 + avgEntry 알고 있을 때만 평가
   if (!isStopLoss && avgEntry != null) {
-    const entryTime = await getEarliestEntryTime(ctx.symbol);
-
     // 1) 트레일링 스탑 — 진입가 대비 활성 임계 도달 이력 + 현재가가 고점 대비 drawdown 이탈
-    if (entryTime != null && style.trailingActivatePct > 0 && ctx.aiCandles.length > 0) {
-      const peak = highSinceEntry(ctx.aiCandles, entryTime);
-      if (peak != null) {
-        const peakGainPct = ((peak - avgEntry) / avgEntry) * 100;
-        const drawdownPct = ((peak - currentPrice) / peak) * 100;
-        if (peakGainPct >= style.trailingActivatePct && drawdownPct >= style.trailingDrawdownPct) {
-          isStopLoss = true;
-          exitKind = 'trailing_stop';
-          trigger = `trailing peak=${Math.round(peak).toLocaleString('ko-KR')} (+${peakGainPct.toFixed(2)}%) → drawdown ${drawdownPct.toFixed(2)}% ≥ ${style.trailingDrawdownPct}%`;
+    //    최소 보유 시간 가드(TRAILING_MIN_HOLD_MIN): 진입 직후 분봉 노이즈로 즉시 발동 방지.
+    //    peak는 DB(position_state)에 영속 저장 — 재시작 후에도 고점 유지. 캔들 창(30h) 초과 보유 시에도 정확.
+    const TRAILING_MIN_HOLD_MIN = 30;
+    if (entryTime != null && style.trailingActivatePct > 0) {
+      if (heldMinutes >= TRAILING_MIN_HOLD_MIN) {
+        // 캔들 기반 현재 창의 최고가
+        const candlePeak = ctx.aiCandles.length > 0 ? highSinceEntry(ctx.aiCandles, entryTime) : null;
+        // DB 기반 영속 peak (이전 tick들에서 저장된 최고가)
+        const dbPeak = await loadTrailingPeak(ctx.symbol);
+        // 현재가도 peak 후보 (진입 이후라면 실시간 반영)
+        const candidates = [candlePeak, dbPeak, currentPrice].filter((v): v is number => v != null && v > 0);
+        const peak = candidates.length > 0 ? Math.max(...candidates) : null;
+
+        if (peak != null) {
+          // peak 갱신: 현재가가 더 높으면 DB 업데이트
+          if (currentPrice > (dbPeak ?? 0)) {
+            await saveTrailingPeak(ctx.symbol, currentPrice);
+          } else if (candlePeak != null && candlePeak > (dbPeak ?? 0)) {
+            await saveTrailingPeak(ctx.symbol, candlePeak);
+          }
+
+          const peakGainPct = ((peak - avgEntry) / avgEntry) * 100;
+          const drawdownPct = ((peak - currentPrice) / peak) * 100;
+          if (peakGainPct >= style.trailingActivatePct && drawdownPct >= style.trailingDrawdownPct) {
+            isStopLoss = true;
+            exitKind = 'trailing_stop';
+            trigger = `trailing peak=${Math.round(peak).toLocaleString('ko-KR')} (+${peakGainPct.toFixed(2)}%) → drawdown ${drawdownPct.toFixed(2)}% ≥ ${style.trailingDrawdownPct}%`;
+          }
+        } else {
+          // peak 미확보 시 현재가를 초기 peak로 저장
+          await saveTrailingPeak(ctx.symbol, currentPrice);
         }
       }
     }
 
-    // 2) 시간 만료(soft) — holdingPeriodHours.max 경과 + 현재가 < 진입가 (이익 중이면 그대로 보유)
+    // 2) 하드 익절 — targetProfitPct 도달 시 즉시 청산 (AI 우회)
+    // 코인 시장에서 이익 실현을 지연하면 되돌림 위험 증가.
+    if (!isStopLoss) {
+      const targetPct = style.targetProfitPct ?? 1.5;
+      if (targetPct > 0 && currentPrice >= avgEntry * (1 + targetPct / 100)) {
+        const gainPct = ((currentPrice - avgEntry) / avgEntry) * 100;
+        isStopLoss = true;
+        exitKind = 'target_profit';
+        trigger = `하드 익절 +${gainPct.toFixed(2)}% ≥ targetProfitPct ${targetPct}% (entry=${Math.round(avgEntry).toLocaleString('ko-KR')}, current=${Math.round(currentPrice).toLocaleString('ko-KR')})`;
+      }
+    }
+
+    // 3) 시간 만료(soft) — holdingPeriodHours.max 경과 + 현재가 < 진입가 (이익 중이면 그대로 보유)
     if (!isStopLoss && entryTime != null && style.holdingPeriodHours?.max > 0) {
       const heldHours = (Date.now() - entryTime.getTime()) / (60 * 60 * 1000);
       if (heldHours >= style.holdingPeriodHours.max && currentPrice < avgEntry) {
@@ -492,6 +704,11 @@ async function processStopLossBypass(
   }
 
   if (!isStopLoss) {
+    return { executed: 0, remaining: ctx.candidates };
+  }
+
+  if (await hasRecentSubmittedSell(ctx.symbol, RECENT_SELL_DEDUP_MIN)) {
+    console.log(`[scenario-exit-blocked] ${ctx.symbol} 최근 ${RECENT_SELL_DEDUP_MIN}분 내 매도 시그널 이미 발화됨 (중복 청산 방지)`);
     return { executed: 0, remaining: ctx.candidates };
   }
 
@@ -535,6 +752,8 @@ async function processStopLossBypass(
 
   console.log(`[${exitKind ?? 'stop_loss_bypass'}] ${ctx.symbol} AI 우회 즉시 매도: ${trigger}`);
   await createSignal(enriched);
+  // 포지션 청산 완료 — DB의 트레일링 peak 기록 삭제 (다음 진입 사이클을 위해)
+  await clearTrailingPeak(ctx.symbol);
 
   // 모든 sell 후보 제거 (이미 손절 처리), buy 후보만 남김 (보유 종목이라 buy도 사실상 안 들어옴)
   return { executed: 1, remaining: buyCandidates };
@@ -585,7 +804,7 @@ async function applyFilters(
     const passed: Candidate[] = [];
     const skipped: Array<{ cand: Candidate; reason: string }> = [];
     for (const cand of candidates) {
-      const decision = prefilterCandidate(cand, summary, aiCandles, analystStyle);
+      const decision = prefilterCandidate(cand, summary, aiCandles);
       if (decision.verdict === 'skip') {
         skipped.push({ cand, reason: `${decision.reason}: ${decision.detail ?? ''}`.trim() });
       } else {
@@ -611,7 +830,7 @@ async function applyFilters(
   if (survived.length === 0) return { needsAi: [], regimeBucket: null };
 
   // 1.5) portfolio-stability — 매수 후보의 BTC+ETH 코어 비율 / 종목당 한도 검사
-  const styleConfig = getStyleConfig(analystStyle);
+  const styleConfig = await getStyleConfig();
   const stabilityChecked: Candidate[] = [];
   let stabilitySkips = 0;
   for (const cand of survived) {
@@ -649,6 +868,34 @@ async function applyFilters(
   survived = stabilityChecked;
   if (survived.length === 0) return { needsAi: [], regimeBucket: null };
 
+  // 1.7) 손실 중 추가매수(물타기) 차단 — heldEntry.avgPrice 대비 -1% 이상 손실이면 buy candidate skip.
+  // 물타기 직후 stop_loss 즉시 청산되는 사이클 봉쇄. 분석가 confidence 는 prefilter 후에 결정되므로
+  // 여기서는 단순 손실% 임계로만 판정 (보수적).
+  const LOSS_BLOCK_PCT = -1.0;
+  const heldEntryForLossCheck = heldAmounts.get(symbol);
+  if (heldEntryForLossCheck && heldEntryForLossCheck.avgPrice && ticker.price > 0) {
+    const lossPct = ((ticker.price - heldEntryForLossCheck.avgPrice) / heldEntryForLossCheck.avgPrice) * 100;
+    if (lossPct <= LOSS_BLOCK_PCT) {
+      const beforeCount = survived.length;
+      const lossSkipped: Candidate[] = [];
+      survived = survived.filter(c => {
+        if (c.side === 'buy') { lossSkipped.push(c); return false; }
+        return true;
+      });
+      for (const cand of lossSkipped) {
+        await insertSkipAuditPool(pool, cand, symbol, ticker.price, {
+          reasoning: `[물타기 차단] 보유 평단 ${Math.round(heldEntryForLossCheck.avgPrice).toLocaleString('ko-KR')} 대비 현재가 ${Math.round(ticker.price).toLocaleString('ko-KR')} = ${lossPct.toFixed(2)}% 손실 — 추가매수 시 즉시 stop_loss 발동 위험`,
+          category: 'losing_position_block',
+          confidence: 0,
+        });
+      }
+      if (lossSkipped.length > 0) {
+        console.log(`[losing-position-block] ${symbol} → ${lossSkipped.length}/${beforeCount} buy skipped (loss=${lossPct.toFixed(2)}%)`);
+      }
+    }
+  }
+  if (survived.length === 0) return { needsAi: [], regimeBucket: null };
+
   // 2) dedup (보유 심볼 제외)
   const regimeBucket = summary ? buildRegimeBucket(summary) : null;
   const isHeld = heldAmounts.has(symbol);
@@ -662,7 +909,6 @@ async function applyFilters(
   for (const cand of survived) {
     const hit = await lookupRecentSkip(
       { symbol, strategyId: cand.strategyId, side: cand.side, regime: regimeBucket },
-      analystStyle,
     );
     if (hit.hit && hit.prev) {
       dedupHits++;
@@ -756,12 +1002,25 @@ async function applyBatchDecisions(
   needsAiMap: Map<string, { ctx: CollectedContext; needsAi: Candidate[]; regimeBucket: string | null }>,
   batchDecisions: Array<{ symbol: string; selectedIndex: number; confidence: number; reasoning: string; warnings: string[]; skipCategory?: SkipCategory; ev?: AiEvEstimate }>,
   results: Map<string, EvalResult>,
+  autoMode?: { cashKRW: number },
 ): Promise<void> {
   const pool = getPool();
   // 친화 메시지 포맷터를 위해 활성 스타일 조회 (1회)
   const analystStyleForFmt = await getAnalystStyle();
-  const styleConfigForFmt = getStyleConfig(analystStyleForFmt);
+  const styleConfigForFmt = await getStyleConfig();
   const styleNameMap: Record<string, string> = { aggressive: '공격적', neutral: '중립적', stable: '안정적' };
+
+  // AUTO 모드: 분석가 confidence 기반 amountKRW 동적 산출
+  // 공식: amountKRW = floor(잔고 × confidence/100 × 0.20)  ← cap 20%
+  //   - confidence 100% → 잔고의 20%
+  //   - confidence  50% → 잔고의 10%
+  //   - confidence  35% → 잔고의 7%
+  //   - 최소 5,000원 (코인원 최소 주문)
+  function computeAutoAmountKRW(confidence: number): number {
+    if (!autoMode || autoMode.cashKRW <= 0) return 0;
+    const pct = Math.max(0, Math.min(100, confidence)) / 100 * 0.20;  // 0~20%
+    return Math.max(5000, Math.floor(autoMode.cashKRW * pct));
+  }
 
   for (const d of batchDecisions) {
     const entry = needsAiMap.get(d.symbol);
@@ -799,16 +1058,26 @@ async function applyBatchDecisions(
     }
 
     const selected = needsAi[d.selectedIndex];
+    // AUTO 모드 + 매수: AI confidence 기반 amountKRW 재산출 (룰 placeholder 5% 대체)
+    // 매도는 보유 청산이라 AUTO 적용 안 함 (heldValue 그대로 사용)
+    const finalAmountKRW = (autoMode && selected.side === 'buy')
+      ? computeAutoAmountKRW(d.confidence)
+      : selected.amountKRW;
     const enriched: Candidate = {
       ...selected,
+      amountKRW: finalAmountKRW,
       reasoning: [
         selected.reasoning,
         `[AI ${d.confidence}%] ${d.reasoning}`,
+        ...(autoMode && selected.side === 'buy'
+          ? [`[AUTO 모드] 분석가 신뢰도 ${d.confidence}% → 거래액 ${finalAmountKRW.toLocaleString('ko-KR')} KRW (잔고의 ${((finalAmountKRW / (autoMode.cashKRW || 1)) * 100).toFixed(1)}%)`]
+          : []),
         ...(d.warnings.length ? [`경고: ${d.warnings.join(' / ')}`] : []),
       ].filter(Boolean).join('\n'),
       indicators: {
         ...(selected.indicators as object ?? {}),
         ai: { confidence: d.confidence, warnings: d.warnings, selectedFrom: needsAi.length, ev: d.ev, regimeBucket: regimeBucket ?? undefined },
+        ...(autoMode && selected.side === 'buy' ? { autoMode: true, autoAmountKRW: finalAmountKRW, autoCashKRW: autoMode.cashKRW } : {}),
       },
     };
 
@@ -844,6 +1113,29 @@ async function fallbackPerSymbol(
     if (isHeld) {
       fallbackCount++;
       const aiResult = await aiSelectSignal(symbol, needsAi, ctx.aiCandles, ctx.ticker, style, analystStyle);
+
+      // regime-specific confidence 임계 (DB `dedup_regime_<bucket>_min_confidence`) — Phase D 동적화
+      // 제안 엔진 "low_winrate_regime" 적용 시 해당 regime 의 min_confidence 가 상향됨.
+      if (aiResult.selectedIndex !== -1 && regimeBucket) {
+        try {
+          const [rcRows] = await pool.query<(RowDataPacket & { value: string })[]>(
+            "SELECT value FROM system_config WHERE `key` = ? LIMIT 1",
+            [`dedup_regime_${regimeBucket}_min_confidence`],
+          );
+          if (rcRows.length > 0) {
+            const regimeMinConf = Number(JSON.parse(rcRows[0].value));
+            const selected = needsAi[aiResult.selectedIndex];
+            const baseMinConf = selected.side === 'sell' ? style.minSellAiConfidence : style.minAiConfidence;
+            const effectiveMinConf = Math.max(baseMinConf, Number.isFinite(regimeMinConf) ? regimeMinConf : 0);
+            if (aiResult.confidence < effectiveMinConf) {
+              // regime 임계 미달 → low_confidence 처리
+              (aiResult as { selectedIndex: number }).selectedIndex = -1;
+              (aiResult as { skipCategory: string }).skipCategory = 'ai_low_confidence';
+              console.log(`[regime-conf-gate] ${symbol} regime=${regimeBucket} conf=${aiResult.confidence}% < ${effectiveMinConf}% (regime 임계)`);
+            }
+          }
+        } catch { /* non-fatal */ }
+      }
 
       if (aiResult.selectedIndex === -1) {
         const cat = aiResult.skipCategory ?? 'ai_rejected';
@@ -914,8 +1206,8 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
     `SELECT id, enabled, backtest_interval_h, next_backtest_at FROM strategies WHERE enabled = 1`,
   );
 
-  const analystStyle = await getAnalystStyle();
-  const style = getStyleConfig(analystStyle);
+  const analystStyle = await getAnalystStyle();  // deprecated: 항상 'aggressive' 반환
+  const style = await getStyleConfig();
   const { refreshed: universeRefreshed } = await refreshUniverse(opts.force);
 
   const now = new Date();
@@ -939,7 +1231,23 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
   const heldAmounts = await getHeldAmounts();
   const activeStrategies: ActiveStrategy[] = dueStrategies.map(s => ({ id: s.id, meta: s.meta }));
   const symbols = await getEvalSymbols(heldAmounts, style);
-  const defaultAmountKRW = await getEffectiveOrderMax('coinone');
+
+  // 한도 모드 결정:
+  //  - 고정 모드 (pct 또는 KRW 설정): defaultAmountKRW = rawMax × 0.998 (fee buffer)
+  //  - AUTO 모드 (pct=0 AND krw=0, 즉 무제한 설정): 분석가 confidence 기반 동적 산출.
+  //    - 룰 발화 단계엔 보수적 placeholder (잔고 × 5%) 사용
+  //    - applyBatchDecisions 단계에서 AI confidence × 잔고% 로 재산출 (cap 20%)
+  const FEE_BUFFER_PCT = 0.002;
+  const rawMax = await getEffectiveOrderMax('coinone');
+  const isAutoMode = rawMax === Infinity;
+  let cashKRW = 0;
+  if (isAutoMode) {
+    const { getPortfolioTotalKRW } = await import('@/lib/safety/order-limits');
+    cashKRW = await getPortfolioTotalKRW();
+  }
+  const defaultAmountKRW = isAutoMode
+    ? Math.max(5000, Math.floor(cashKRW * 0.05))   // AUTO: 보수적 5% (최소 5,000원 = 코인원 최소 주문)
+    : Math.floor(rawMax * (1 - FEE_BUFFER_PCT));
 
   const errors: string[] = [];
   const results = new Map<string, EvalResult>();
@@ -1031,7 +1339,10 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
       if (batchResult.error || batchResult.decisions.length === 0) {
         await fallbackPerSymbol(needsAiMap, style, analystStyle, heldAmounts, results, batchResult.error ?? 'empty decisions');
       } else {
-        await applyBatchDecisions(needsAiMap, batchResult.decisions, results);
+        await applyBatchDecisions(
+          needsAiMap, batchResult.decisions, results,
+          isAutoMode ? { cashKRW } : undefined,
+        );
       }
     }
   }

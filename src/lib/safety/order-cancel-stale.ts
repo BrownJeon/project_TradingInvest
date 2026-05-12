@@ -42,9 +42,13 @@ interface StaleOrderRow extends RowDataPacket {
   minutes_elapsed: number;
 }
 
+/** 미체결 주문 취소 최소 임계 (분). 평가주기 × 2 가 더 짧아도 이 값 보장. */
+export const STALE_ORDER_MIN_THRESHOLD_MIN = 5;
+
 export async function cancelStaleOrders(): Promise<StaleCancelResult> {
   const intervalMin = await getMinEvalIntervalMin();
-  const thresholdMin = intervalMin * 2;
+  // 평가주기 × 2 가 5분 미만이면 5분 보장 (사용자 정책 2026-05-09).
+  const thresholdMin = Math.max(STALE_ORDER_MIN_THRESHOLD_MIN, intervalMin * 2);
   const pool = getPool();
 
   const [rows] = await pool.query<StaleOrderRow[]>(

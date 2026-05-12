@@ -8,11 +8,13 @@ import { AuditLog }           from './components/AuditLog';
 import { OrderHistoryTab }    from './components/OrderHistoryTab';
 import { VolatilityTab }          from './components/VolatilityTab';
 import { MissedOpportunityTab }  from './components/MissedOpportunityTab';
+import { TuningAnalysisTab }    from './components/TuningAnalysisTab';
 
-type Tab = 'portfolio' | 'orders' | 'strategy' | 'strategy-history' | 'audit' | 'volatility' | 'missed';
+type Tab = 'portfolio' | 'orders' | 'strategy' | 'strategy-history' | 'audit' | 'volatility' | 'missed' | 'tuning';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'portfolio',        label: '포트폴리오' },
+  { id: 'tuning',           label: '튜닝 분석'  },
   { id: 'strategy-history', label: '분석 이력'  },
   { id: 'orders',           label: '거래 이력'  },
   { id: 'audit',            label: '거래 로그'  },
@@ -58,6 +60,7 @@ export function AnalyticsPage() {
         {tab === 'audit'            && <AuditLog />}
         {tab === 'volatility'       && <VolatilityTab />}
         {tab === 'missed'           && <MissedOpportunityTab />}
+        {tab === 'tuning'           && <TuningAnalysisTab />}
         <div style={{ height: 16 }} />
       </div>
     </div>

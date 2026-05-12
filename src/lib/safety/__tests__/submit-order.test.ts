@@ -7,6 +7,16 @@ jest.mock('@/lib/db', () => ({
   getAccountId: jest.fn(),
 }));
 
+// 한도 정책 변경(2026-05-07): % 단일 출처. portfolio total 모킹으로 % → KRW 환산값 결정.
+jest.mock('@/lib/exchanges/coinone', () => ({
+  coinone: {
+    getBalances: jest.fn(() => Promise.resolve([{ currency: 'KRW', free: '100000', locked: '0' }])),
+    getTicker: jest.fn(() => Promise.resolve({ price: 0 })),
+    placeOrder: jest.fn(),
+  },
+  getAllKrwTickers: jest.fn(() => Promise.resolve([])),
+}));
+
 interface CapturedUpdate {
   status?: string;
   blockedBy?: string | null;
@@ -33,6 +43,10 @@ interface Captured {
 interface MockOpts {
   filledAutoOn?: boolean;
   dailySum?: number;
+  /** safety_order_max_pct (%). 기본 0 = 무제한 */
+  orderMaxPct?: number;
+  /** safety_daily_order_max_pct (%). 기본 0 = 무제한 */
+  dailyOrderMaxPct?: number;
 }
 
 function setupMockDB(opts: MockOpts = {}): Captured {
@@ -55,6 +69,31 @@ function setupMockDB(opts: MockOpts = {}): Captured {
       try { payload = JSON.parse(payloadJson); } catch { payload = payloadJson; }
       captured.logs.push({ orderId, event, payload });
       return [{}];
+    }
+    if (/SELECT value FROM system_config WHERE `key` = \? LIMIT 1/i.test(sql)) {
+      const key = String(params[0]);
+      if (key === 'safety_dry_run') return [[{ value: JSON.stringify(process.env.DRY_RUN === 'true') }]];
+      if (key === 'safety_kill_switch') return [[{ value: JSON.stringify(process.env.KILL_SWITCH === 'true') }]];
+      return [[]];
+    }
+    if (/SELECT `key`, value FROM system_config WHERE `key` IN \('safety_allowed_symbols','safety_blocked_symbols'\)/i.test(sql)) {
+      const allowed = String(process.env.ALLOWED_SYMBOLS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return [[
+        { key: 'safety_allowed_symbols', value: JSON.stringify(allowed) },
+        { key: 'safety_blocked_symbols', value: JSON.stringify([]) },
+      ]];
+    }
+    if (/SELECT value FROM system_config WHERE `key` = 'safety_order_max_pct' LIMIT 1/i.test(sql)) {
+      return [[{ value: JSON.stringify(opts.orderMaxPct ?? 0) }]];
+    }
+    if (/SELECT value FROM system_config WHERE `key` = 'safety_daily_order_max_pct' LIMIT 1/i.test(sql)) {
+      return [[{ value: JSON.stringify(opts.dailyOrderMaxPct ?? 0) }]];
+    }
+    if (/SELECT value FROM system_config WHERE `key` = 'vol_guard_enabled' LIMIT 1/i.test(sql)) {
+      return [[{ value: JSON.stringify(false) }]];
     }
     if (/FROM orders[\s\S]*status IN \('filled','partially_filled'\)/i.test(sql)) {
       return [opts.filledAutoOn ? [{ 1: 1 }] : []];
@@ -144,8 +183,9 @@ describe('submitOrder — 안전장치 회로 end-to-end', () => {
     expect(cap.updates).toContainEqual(expect.objectContaining({ status: 'blocked', blockedBy: 'symbol_not_allowed' }));
   });
 
-  test('4. 1회 한도 초과 → blocked_by=order_limit', async () => {
-    const cap = setupMockDB();
+  test('4. 1회 한도 초과 → blocked_by=order_limit (% 정책)', async () => {
+    // pct=10% × portfolio 100,000 = 10,000 KRW 한도 → 20,000 차단
+    const cap = setupMockDB({ orderMaxPct: 10 });
     const r = await submitOrder({ ...baseReq, amountKRW: 20_000 }, (async () => ({ ok: true })) as never);
 
     expect(r.ok).toBe(false);
@@ -153,8 +193,9 @@ describe('submitOrder — 안전장치 회로 end-to-end', () => {
     expect(cap.updates).toContainEqual(expect.objectContaining({ blockedBy: 'order_limit' }));
   });
 
-  test('5. 일일 한도 초과 → blocked_by=daily_limit', async () => {
-    const cap = setupMockDB({ dailySum: 45_000 });
+  test('5. 일일 한도 초과 → blocked_by=daily_limit (% 정책)', async () => {
+    // dailyPct=50% × 100,000 = 50,000 KRW 한도; 누적 45,000 + 9,000 = 54,000 → 차단
+    const cap = setupMockDB({ dailyOrderMaxPct: 50, dailySum: 45_000 });
     const r = await submitOrder(baseReq, (async () => ({ ok: true })) as never);
 
     expect(r.ok).toBe(false);

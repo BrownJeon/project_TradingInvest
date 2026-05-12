@@ -83,6 +83,38 @@ function setupMockDB(opts: MockOpts = {}): Captured {
       };
       return [row ? [row] : []];
     }
+    if (/SELECT value FROM system_config WHERE `key` = \? LIMIT 1/i.test(sql)) {
+      const key = String(params[0]);
+      if (key === 'safety_dry_run') return [[{ value: JSON.stringify(process.env.DRY_RUN === 'true') }]];
+      if (key === 'safety_kill_switch') return [[{ value: JSON.stringify(process.env.KILL_SWITCH === 'true') }]];
+      if (key === 'safety_signal_default_ttl_min') return [[{ value: JSON.stringify(Number(process.env.SIGNAL_DEFAULT_TTL_MIN ?? 30)) }]];
+      return [[]];
+    }
+    if (/SELECT `key`, value FROM system_config WHERE `key` IN \('safety_allowed_symbols','safety_blocked_symbols'\)/i.test(sql)) {
+      const allowed = String(process.env.ALLOWED_SYMBOLS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return [[
+        { key: 'safety_allowed_symbols', value: JSON.stringify(allowed) },
+        { key: 'safety_blocked_symbols', value: JSON.stringify([]) },
+      ]];
+    }
+    if (/SELECT `key`, value FROM system_config WHERE `key` IN \('safety_order_max_pct','safety_order_max_krw'\)/i.test(sql)) {
+      return [[
+        { key: 'safety_order_max_pct', value: JSON.stringify(0) },
+        { key: 'safety_order_max_krw', value: JSON.stringify(Number(process.env.ORDER_MAX_KRW ?? 0)) },
+      ]];
+    }
+    if (/SELECT `key`, value FROM system_config WHERE `key` IN \('safety_daily_order_max_pct','safety_daily_order_max_krw'\)/i.test(sql)) {
+      return [[
+        { key: 'safety_daily_order_max_pct', value: JSON.stringify(0) },
+        { key: 'safety_daily_order_max_krw', value: JSON.stringify(Number(process.env.DAILY_ORDER_MAX_KRW ?? 0)) },
+      ]];
+    }
+    if (/SELECT value FROM system_config WHERE `key` = 'vol_guard_enabled' LIMIT 1/i.test(sql)) {
+      return [[{ value: JSON.stringify(false) }]];
+    }
     if (/INSERT INTO orders/i.test(sql)) {
       const id = nextOrderId++;
       cap.orderInserts.push(id);

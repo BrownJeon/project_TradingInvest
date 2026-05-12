@@ -5,7 +5,7 @@ import type { ExchangeId, OrderRequest } from '@/lib/exchanges/types';
 import { kstTodayStart } from '@/lib/time';
 
 /** 코인원 계좌 전체 KRW 환산 총액 (현금 + 보유 코인) */
-async function getPortfolioTotalKRW(): Promise<number> {
+export async function getPortfolioTotalKRW(): Promise<number> {
   const [balances, tickers] = await Promise.all([
     coinone.getBalances(),
     getAllKrwTickers(),
@@ -85,51 +85,42 @@ export const checkSymbolWhitelist = checkSymbolBlacklist;
  * 0 = 무제한 → Infinity
  */
 export async function getEffectiveOrderMax(_exchange?: ExchangeId): Promise<number> {
+  // 정책 (2026-05-07): 한도는 % 단일 출처. KRW 고정 한도 키 폐기.
   try {
     const pool = getPool();
-    const [rows] = await pool.query<(RowDataPacket & { key: string; value: string })[]>(
-      "SELECT `key`, value FROM system_config WHERE `key` IN ('safety_order_max_pct','safety_order_max_krw')",
+    const [rows] = await pool.query<(RowDataPacket & { value: string })[]>(
+      "SELECT value FROM system_config WHERE `key` = 'safety_order_max_pct' LIMIT 1",
     );
-    const map = Object.fromEntries(rows.map(r => [r.key, Number(JSON.parse(r.value))]));
-
-    const pct = map['safety_order_max_pct'];
-    if (pct != null && pct > 0) {
-      const total = await getPortfolioTotalKRW();
-      return total > 0 ? Math.floor(total * pct / 100) : Infinity;
+    if (rows.length > 0) {
+      const pct = Number(JSON.parse(rows[0].value));
+      if (Number.isFinite(pct) && pct > 0) {
+        const total = await getPortfolioTotalKRW();
+        return total > 0 ? Math.floor(total * pct / 100) : Infinity;
+      }
     }
-
-    const krw = map['safety_order_max_krw'];
-    if (krw != null) return krw === 0 ? Infinity : krw;
   } catch { /* fall through */ }
-
-  const v = Number(process.env.ORDER_MAX_COINONE_KRW ?? process.env.ORDER_MAX_KRW ?? 0);
-  return v === 0 ? Infinity : v;
+  return Infinity;
 }
 
 /**
- * 일일 누적 주문 최대 KRW 환산값.
- * % 설정(safety_daily_order_max_pct)이 있으면 포트폴리오 총액 × %로 동적 계산.
+ * 일일 누적 주문 최대 KRW = 포트폴리오 총액 × `safety_daily_order_max_pct` %.
+ * pct=0 또는 키 부재 시 무제한.
  */
 export async function getEffectiveDailyMax(_exchange?: ExchangeId): Promise<number> {
   try {
     const pool = getPool();
-    const [rows] = await pool.query<(RowDataPacket & { key: string; value: string })[]>(
-      "SELECT `key`, value FROM system_config WHERE `key` IN ('safety_daily_order_max_pct','safety_daily_order_max_krw')",
+    const [rows] = await pool.query<(RowDataPacket & { value: string })[]>(
+      "SELECT value FROM system_config WHERE `key` = 'safety_daily_order_max_pct' LIMIT 1",
     );
-    const map = Object.fromEntries(rows.map(r => [r.key, Number(JSON.parse(r.value))]));
-
-    const pct = map['safety_daily_order_max_pct'];
-    if (pct != null && pct > 0) {
-      const total = await getPortfolioTotalKRW();
-      return total > 0 ? Math.floor(total * pct / 100) : Infinity;
+    if (rows.length > 0) {
+      const pct = Number(JSON.parse(rows[0].value));
+      if (Number.isFinite(pct) && pct > 0) {
+        const total = await getPortfolioTotalKRW();
+        return total > 0 ? Math.floor(total * pct / 100) : Infinity;
+      }
     }
-
-    const krw = map['safety_daily_order_max_krw'];
-    if (krw != null) return krw === 0 ? Infinity : krw;
   } catch { /* fall through */ }
-
-  const v = Number(process.env.DAILY_ORDER_MAX_COINONE_KRW ?? process.env.DAILY_ORDER_MAX_KRW ?? 0);
-  return v === 0 ? Infinity : v;
+  return Infinity;
 }
 
 /** @deprecated dry-run.ts에서 async 버전으로 교체됨 — 직접 호출 금지 */
@@ -160,19 +151,24 @@ export function checkOrderMax(req: OrderRequest, effectiveMax: number): LimitChe
  */
 export async function checkDailyMax(req: OrderRequest, effectiveDailyMax: number): Promise<LimitCheck> {
   if (effectiveDailyMax === Infinity) return { ok: true }; // unlimited
+  if (req.side === 'sell') return { ok: true }; // sell is capital recovery, not new deployment
   const amount = resolveOrderAmountKRW(req);
   if (amount <= 0) return { ok: false, reason: 'daily_limit', detail: 'amount unresolved' };
 
   try {
     const pool = getPool();
     const start = kstTodayStart();
-    // cancelled = 자본 환불 → 일일 한도에서 차감하지 않아야 함.
-    // (안 그러면 stale 자동 취소된 주문이 한도를 계속 점유해서 후속 주문이 daily_limit으로 차단됨)
+    // 일일 한도는 **매수 capital deployment** 의미. 매도는 자본 회수라 한도 점유 안 함
+    // (checkOrderMax 도 sell 제외하므로 일관성 유지).
+    // cancelled = 자본 환불 → 한도에서 차감하지 않음 (stale 취소가 한도 점유 못 하도록).
+    // pending = submitOrder 가 INSERT 직후 자기 자신을 한도 계산에 포함시키는 self-double-count 버그 방지.
+    //   → INSERT~checkDailyMax 사이 short window 라 한도 점유 의미 없음. accepted 부터 점유.
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT COALESCE(SUM(amount_krw), 0) AS sum_krw
        FROM orders
        WHERE created_at >= ?
-         AND status NOT IN ('rejected','failed','blocked','cancelled')`,
+         AND side = 'buy'
+         AND status NOT IN ('rejected','failed','blocked','cancelled','pending')`,
       [start],
     );
     const already = Number(rows[0]?.sum_krw ?? 0);

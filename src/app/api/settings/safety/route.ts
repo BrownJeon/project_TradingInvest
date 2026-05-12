@@ -8,7 +8,7 @@ async function getOverrides(): Promise<Record<string, unknown>> {
   try {
     const pool = getPool();
     const [rows] = await pool.query<(RowDataPacket & { key: string; value: string })[]>(
-      "SELECT `key`, value FROM system_config WHERE `key` LIKE 'safety_%' OR `key` LIKE 'strategy_%' OR `key` LIKE 'vol_guard_%'",
+      "SELECT `key`, value FROM system_config WHERE `key` LIKE 'safety_%' OR `key` LIKE 'strategy_%' OR `key` LIKE 'vol_guard_%' OR `key` LIKE 'asset_profile_%' OR `key` LIKE 'report_trade_%' OR `key` LIKE 'notify_signal_%'",
     );
     return Object.fromEntries(rows.map(r => [r.key, JSON.parse(r.value)]));
   } catch {
@@ -25,8 +25,8 @@ async function seedIfEmpty(pool: ReturnType<typeof import('@/lib/db')['getPool']
     const seedKeys: Record<string, unknown> = {
       safety_dry_run:            resolved['dryRun'],
       safety_kill_switch:        resolved['killSwitch'],
-      safety_order_max_krw:      resolved['orderMaxKRW'],
-      safety_daily_order_max_krw: resolved['dailyOrderMaxKRW'],
+      safety_order_max_pct:      resolved['orderMaxPct'],
+      safety_daily_order_max_pct: resolved['dailyOrderMaxPct'],
       safety_blocked_symbols:    resolved['blockedSymbols'],
     };
     for (const [k, v] of Object.entries(seedKeys)) {
@@ -44,8 +44,7 @@ export async function GET() {
 
   const dryRun           = overrides['safety_dry_run']           !== undefined ? Boolean(overrides['safety_dry_run'])           : (process.env.DRY_RUN !== 'false');
   const killSwitch       = overrides['safety_kill_switch']       !== undefined ? Boolean(overrides['safety_kill_switch'])       : (process.env.KILL_SWITCH === 'true');
-  const orderMaxKRW      = overrides['safety_order_max_krw']     !== undefined ? Number(overrides['safety_order_max_krw'])      : Number(process.env.ORDER_MAX_KRW ?? 10000);
-  const dailyOrderMaxKRW = overrides['safety_daily_order_max_krw'] !== undefined ? Number(overrides['safety_daily_order_max_krw']) : Number(process.env.DAILY_ORDER_MAX_KRW ?? 50000);
+  // 정책: 한도는 % 단일 출처. KRW 고정 한도 폐기 (2026-05-07).
   const orderMaxPct      = overrides['safety_order_max_pct']      !== undefined ? Number(overrides['safety_order_max_pct'])      : 0;
   const dailyOrderMaxPct = overrides['safety_daily_order_max_pct'] !== undefined ? Number(overrides['safety_daily_order_max_pct']) : 0;
   const analystEnabled           = overrides['strategy_analyst_enabled']            !== undefined ? Boolean(overrides['strategy_analyst_enabled'])            : (process.env.ANALYST_ENABLED === 'true');
@@ -61,7 +60,7 @@ export async function GET() {
   const volGuardBlockPct  = overrides['vol_guard_block_pct']  !== undefined ? Number(overrides['vol_guard_block_pct'])  : Number(process.env.VOL_GUARD_BLOCK_PCT  ?? -4);
   const volGuardPanicPct  = overrides['vol_guard_panic_pct']  !== undefined ? Number(overrides['vol_guard_panic_pct'])  : Number(process.env.VOL_GUARD_PANIC_PCT  ?? -7);
 
-  await seedIfEmpty(pool, { dryRun, killSwitch, orderMaxKRW, dailyOrderMaxKRW, blockedSymbols });
+  await seedIfEmpty(pool, { dryRun, killSwitch, orderMaxPct, dailyOrderMaxPct, blockedSymbols });
 
   return NextResponse.json({
     ok: true,
@@ -77,10 +76,22 @@ export async function GET() {
       volGuardWarnPct,
       volGuardBlockPct,
       volGuardPanicPct,
-      // Coinone overrides
+      // Coinone overrides (.env 전용 — DB 우선이지만 노출만 위함)
       orderMaxCoinoneKRW:      process.env.ORDER_MAX_COINONE_KRW ? Number(process.env.ORDER_MAX_COINONE_KRW) : null,
       dailyOrderMaxCoinoneKRW: process.env.DAILY_ORDER_MAX_COINONE_KRW ? Number(process.env.DAILY_ORDER_MAX_COINONE_KRW) : null,
       cryptoSkipVerify,
+    },
+    notifySignal: {
+      autoSubmit: overrides['notify_signal_auto_submit'] !== undefined ? Boolean(overrides['notify_signal_auto_submit']) : true,
+      pending:    overrides['notify_signal_pending']    !== undefined ? Boolean(overrides['notify_signal_pending'])    : true,
+    },
+    report: {
+      enabled:     overrides['report_trade_enabled']      !== undefined ? Boolean(overrides['report_trade_enabled'])    : false,
+      channel:     overrides['report_trade_channel']      !== undefined ? String(overrides['report_trade_channel'])     : 'slack',
+      mode:        overrides['report_trade_mode']         !== undefined ? String(overrides['report_trade_mode'])        : 'rolling',
+      intervalMin: overrides['report_trade_interval_min'] !== undefined ? Number(overrides['report_trade_interval_min']): 180,
+      anchorKst:   overrides['report_trade_anchor_kst']   !== undefined ? (overrides['report_trade_anchor_kst'] as string | null) : null,
+      lastSentAt:  overrides['report_trade_last_sent_at'] !== undefined ? (overrides['report_trade_last_sent_at'] as string | null) : null,
     },
     exchanges: {
       coinone: {
@@ -106,7 +117,20 @@ const ALLOWED_PATCH_KEYS: Record<string, string> = {
   volGuardBlockPct:        'vol_guard_block_pct',
   volGuardPanicPct:        'vol_guard_panic_pct',
   cryptoSkipVerify:        'asset_profile_crypto_skip_verify',
+  notifySignalAutoSubmit:  'notify_signal_auto_submit',
+  notifySignalPending:     'notify_signal_pending',
+  reportEnabled:           'report_trade_enabled',
+  reportChannel:           'report_trade_channel',
+  reportMode:              'report_trade_mode',
+  reportIntervalMin:       'report_trade_interval_min',
+  reportAnchorKst:         'report_trade_anchor_kst',
 };
+
+// 정책 변경(2026-05-07): 한도는 % 단일 출처. KRW 고정 한도 키 폐기.
+const RETIRED_KEYS = [
+  'safety_order_max_krw',
+  'safety_daily_order_max_krw',
+];
 
 export async function PATCH(req: NextRequest) {
   const body = await req.json() as Record<string, unknown>;
@@ -120,6 +144,13 @@ export async function PATCH(req: NextRequest) {
         [dbKey, JSON.stringify(val)],
       );
     }
+  }
+
+  if (RETIRED_KEYS.length > 0) {
+    await pool.query(
+      `DELETE FROM system_config WHERE \`key\` IN (${RETIRED_KEYS.map(() => '?').join(',')})`,
+      RETIRED_KEYS,
+    ).catch(() => { /* non-fatal */ });
   }
 
   return NextResponse.json({ ok: true });
