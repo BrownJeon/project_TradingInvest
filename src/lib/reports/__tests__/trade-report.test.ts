@@ -146,7 +146,7 @@ describe('formatReportMessage', () => {
     expect(msg).toMatch(/\+10\.00%/);
     expect(msg).toMatch(/매수 2건/);
     expect(msg).toMatch(/매도 2건/);
-    expect(msg).toMatch(/매도 발생 종목 손익/);
+    expect(msg).toMatch(/종목별 실현 손익/);
     expect(msg).toMatch(/BCH .* \(매도 2건\)/);
     expect(msg).toMatch(/회전매매: BCH/);
   });
@@ -157,6 +157,6 @@ describe('formatReportMessage', () => {
     const rep = await buildTradeReport({ rangeStart, rangeEnd, totalKRW: 1000, baselineKRW: null, rows: [] });
     const msg = formatReportMessage(rep, 1000, null);
     expect(msg).toMatch(/스냅샷 없음/);
-    expect(msg).toMatch(/매도 발생 종목 없음/);
+    expect(msg).toMatch(/분석 기간 내 매도 없음/);
   });
 });

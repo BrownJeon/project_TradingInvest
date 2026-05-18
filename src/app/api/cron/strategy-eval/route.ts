@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { runAll } from '@/lib/strategy/engine';
 import { syncPendingOrders } from '@/lib/safety/order-sync';
+import { checkAndTriggerDrawdownKillSwitch } from '@/lib/safety/kill-switch';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,6 +20,9 @@ export async function POST(req: NextRequest) {
   const force = body.force === true;
 
   try {
+    // 24h drawdown -5% 초과 시 kill switch 자동 발동 (전략 평가 전에 실행)
+    await checkAndTriggerDrawdownKillSwitch(5);
+
     // 주문 상태 동기화 (비차단 — 실패해도 전략 평가는 진행)
     syncPendingOrders().then(r => {
       if (r.synced > 0 || r.errors.length > 0)

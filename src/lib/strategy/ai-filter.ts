@@ -180,7 +180,7 @@ function buildSelectPrompt(
   const fewShotAggressiveBuy = `
 ## Few-shot 예시 (공격적 매수)
 
-예시 1 — 매수 승인:
+예시 1 — 매수 승인 (반전 신호, 보통 거래량):
   후보: [0] rsi-macd-reversal | BUY | 근거: RSI 38, MACD 히스토그램 -0.5 → -0.2 전환, 현재봉 양봉
   시장: EMA20 < EMA60 (하락추세), volumeRatio 0.5, ATR 2.5%
   분석: 반전 초기 신호. R_win≈+1.0%, R_loss≈-1.0%, P_win≈0.50
@@ -188,11 +188,20 @@ function buildSelectPrompt(
        그러나 R_win 보수적이고 모멘텀 강하면 R_win 1.3% 가능 → EV 0.50×1.3 − 0.50×1.0 − 0.2 = +0.05% 양수
   → {"selectedIndex":0,"confidence":40,"ev":{"pWin":0.5,"rWin":1.3,"rLoss":-1.0,"evPct":0.05},"reasoning":"RSI+MACD 반전 초기, EV 소폭 양수","warnings":["추세 역행 진입 → 빠른 청산"]}
 
-예시 2 — 매수 거절:
+예시 2 — 매수 승인 (BB 돌파, 거래량 다소 낮음):
+  후보: [0] bb-breakout | BUY | 근거: BB 상단 돌파, EMA 정배열
+  시장: RSI 52 (중립), volumeRatio 0.7 (평균 미달이지만 정상 범위), ATR 2.0%, EMA20 > EMA60
+  분석: RSI 과열 없음, 추세 일치. 거래량 부족하지만 단독 차단 사유 아님.
+       P_win≈0.48 (volumeRatio 0.7 → 패널티 없음), R_win≈+1.0%, R_loss≈-0.8%
+       EV = 0.48×1.0 − 0.52×0.8 − 0.2 = +0.064%
+  → {"selectedIndex":0,"confidence":45,"ev":{"pWin":0.48,"rWin":1.0,"rLoss":-0.8,"evPct":0.06},"reasoning":"BB 돌파 + 추세 일치. 거래량 다소 낮지만 EV 양수","warnings":["거래량 평균 미달 — 변동성 주의"]}
+
+예시 3 — 매수 거절 (RSI 과열 + 고변동 복합 위험):
   후보: [0] bb-breakout | BUY | 근거: 상단 돌파
-  시장: RSI 72 (과열), volumeRatio 0.3 (유동성 부족), ATR 6%
-  분석: R_loss 과대(-6%), P_win≈0.4 → EV = 0.4×0.8 − 0.6×6.0 − 0.2 = -3.48%
-  → {"selectedIndex":-1,"confidence":70,"ev":{"pWin":0.4,"rWin":0.8,"rLoss":-6.0,"evPct":-3.48},"reasoning":"과열+저유동성+고변동 EV 크게 음수","warnings":["RSI 과열","저유동성"]}
+  시장: RSI 72 (과열), volumeRatio 0.3, ATR 6% (고변동)
+  분석: 거절 이유는 거래량 부족이 아니라 RSI 과열 + ATR 6% 고변동.
+       R_loss 과대(-6%), P_win≈0.4 → EV = 0.4×0.8 − 0.6×6.0 − 0.2 = -3.48%
+  → {"selectedIndex":-1,"confidence":70,"ev":{"pWin":0.4,"rWin":0.8,"rLoss":-6.0,"evPct":-3.48},"reasoning":"RSI 과열 + 고변동(ATR 6%) → EV 크게 음수","warnings":["RSI 과열","고변동 ATR"]}
 `;
 
   const fewShotAggressiveSell = `
@@ -232,7 +241,11 @@ function buildSelectPrompt(
 ## 공격적 성향 원칙
 1. "애매하면 진입해본다" — EV 근거를 숫자로 제시.
 2. 추세 역행 반전 허용: R_loss를 작게 잡고(ATR×1.0) 빠른 청산 전제 → 진입 가능.
-3. 알트 저유동성은 R_win 하향 조정으로 흡수. volumeRatio 0.3 이하는 P_win에 -0.1.
+3. 거래량은 단독 차단 사유가 아님. 단계별 P_win 조정만 적용:
+   - volumeRatio ≥ 0.5: 조정 없음
+   - volumeRatio 0.2~0.5: P_win에 -0.05 (경미한 조정)
+   - volumeRatio < 0.2: P_win에 -0.10 (상장폐지 패턴 제외)
+   EV가 양수로 계산되면 거래량이 낮아도 경고(warnings)만 추가하고 승인 가능.
 4. 상장폐지 패턴(거래량 급감 + 비정상 가격): 즉시 selectedIndex=-1.
 ${fewShotAggressiveBuy}`
     : `## 매수 판단 기준
@@ -426,6 +439,14 @@ export interface BatchSymbolInput {
   heldAvgPrice?: number;
   /** 동일 regime bucket의 과거 30일 누적 성과 */
   regimeStats?: { count: number; winRate: number; avgEvPct: number } | null;
+  /** 30일 백테스트 결과 (최적 전략) — backtest-runner에서 주입 */
+  backtestMetrics?: {
+    strategyId: string;
+    winRate: number;
+    sharpe: number;
+    mdd: number;
+    tradeCount: number;
+  } | null;
 }
 
 export interface BatchDecision {
@@ -497,6 +518,11 @@ function buildSymbolBlock(idx: number, input: BatchSymbolInput): string {
     ? `\n- 과거 동일 regime (30일): ${input.regimeStats.count}건 승률 ${(input.regimeStats.winRate * 100).toFixed(0)}% / 평균 EV ${input.regimeStats.avgEvPct >= 0 ? '+' : ''}${input.regimeStats.avgEvPct.toFixed(2)}%`
     : '';
 
+  // 백테스트 결과 (30일 walk-forward)
+  const backtestLine = input.backtestMetrics
+    ? `\n- 백테스트(30일/${input.backtestMetrics.strategyId}): 승률${input.backtestMetrics.winRate.toFixed(0)}% / Sharpe${input.backtestMetrics.sharpe.toFixed(1)} / MDD${input.backtestMetrics.mdd.toFixed(1)}% / ${input.backtestMetrics.tradeCount}거래`
+    : '';
+
   const candidateList = input.candidates.map((c, i) =>
     `    [${i}] ${c.strategyId} | ${c.side === 'buy' ? 'BUY' : 'SELL'} | ₩${Math.round(c.amountKRW).toLocaleString('ko-KR')} | ${c.reasoning ?? ''}`,
   ).join('\n');
@@ -518,7 +544,7 @@ function buildSymbolBlock(idx: number, input: BatchSymbolInput): string {
 - 시세: ${s.currentPrice.toLocaleString('ko-KR')}원 (24h ${fmt(s.high24h)}~${fmt(s.low24h)})
 - 지표: RSI ${fmt(s.rsi14, 1)} | EMA20=${fmt(s.ema20)} EMA60=${fmt(s.ema60)} | MACD ${fmt(s.macd, 1)}/${fmt(s.macdSignal, 1)}/${fmt(s.macdHistogram, 1)} | BB ${fmt(s.bbUpper)}/${fmt(s.bbMiddle)}/${fmt(s.bbLower)}${vpLine}
 - 5봉: ${ohlcv}
-- 최근 2h: ${tradesTxt}${regimeLine}
+- 최근 2h: ${tradesTxt}${regimeLine}${backtestLine}
 - 후보 (${input.candidates.length}개):
 ${candidateList}`;
 }
@@ -714,29 +740,36 @@ const BATCH_TIMEOUT_MS = 300000;
  * Stage 1 결정으로부터 BatchDecision 생성 (Hybrid 모드 전용).
  * - pass     : 첫 번째 후보 1개 선택 (selectedIndex=0)
  * - reject   : selectedIndex=-1 + skipCategory='ai_rejected'
+ *
+ * Stage1 단독 통과(Stage2 미거침) confidence는 최대 50%로 cap.
+ * 한 줄짜리 응답으로 confidence=100% → 잔고 20% 매수되는 패턴 차단 (2026-05-12).
  */
 function buildBatchDecisionFromStage1(
   input: BatchSymbolInput,
   d: import('./ai-filter-stage1').Stage1Decision | undefined,
 ): BatchDecision {
-  const confidencePct = Math.round((d?.confidence ?? 0.5) * 100);
+  const rawConfidencePct = Math.round((d?.confidence ?? 0.5) * 100);
   if (!d || d.verdict === 'reject') {
     return {
       symbol: input.symbol,
       selectedIndex: -1,
-      confidence: confidencePct,
+      confidence: rawConfidencePct,
       reasoning: d?.reasoning ?? 'stage1 reject',
       warnings: [],
       skipCategory: 'ai_rejected',
     };
   }
+  // Stage1 단독 통과: confidence를 50%로 상한 (Stage2 미거침 신호 품질 제한)
+  const confidencePct = Math.min(rawConfidencePct, 50);
   const evPct = d.evEstimatePct;
   return {
     symbol: input.symbol,
     selectedIndex: input.candidates.length > 0 ? 0 : -1,
     confidence: confidencePct,
-    reasoning: `[stage1] ${d.reasoning}`,
-    warnings: [],
+    reasoning: `[stage1_only] ${d.reasoning}`,
+    warnings: confidencePct < rawConfidencePct
+      ? [`stage1 단독 통과 — confidence ${rawConfidencePct}% → ${confidencePct}%로 cap (Stage2 미거침)`]
+      : [],
     ev: { pWin: 0.55, rWin: Math.max(0.5, evPct + 1), rLoss: -1, evPct },
   };
 }
@@ -791,8 +824,13 @@ export async function aiSelectSignalBatch(
         const stage1 = await runStage1Screen(inputs);
         stage1Decisions = stage1.decisions;
 
+        // 보유 종목 + 비보유 신규 매수 종목(buy 후보)은 Stage2(Claude)로 강제 에스컬레이트.
+        // 비보유 신규 매수는 잔고의 최대 20%까지 투입될 수 있어 Stage1 단독 결정 위험.
         const forceEscalateSymbols = new Set(
-          inputs.filter(i => (i.heldQty ?? 0) > 0).map(i => i.symbol),
+          inputs.filter(i =>
+            (i.heldQty ?? 0) > 0 ||               // 보유 종목
+            i.candidates[0]?.side === 'buy',        // 신규 매수 후보
+          ).map(i => i.symbol),
         );
 
         escalateInputs = inputs.filter(i => {
@@ -824,7 +862,7 @@ export async function aiSelectSignalBatch(
   const prompt = buildBatchPrompt(escalateInputs, style, analystStyle, marketContext);
 
   try {
-    const raw = await runLlm(prompt, BATCH_TIMEOUT_MS);
+    const raw = await runLlm(prompt, { timeoutMs: BATCH_TIMEOUT_MS, stage: 2 });
     const stage2Result = parseBatchResult(raw, escalateInputs);
 
     const result: BatchResult =
@@ -882,7 +920,7 @@ export async function aiSelectSignal(
 
   try {
     // BATCH와 동일하게 300s timeout (로컬 LLM 응답 안정성)
-    const raw    = await runLlm(prompt, BATCH_TIMEOUT_MS);
+    const raw    = await runLlm(prompt, { timeoutMs: BATCH_TIMEOUT_MS, stage: 2 });
     const result = parseResult(raw);
     // 범위 초과 인덱스 보정
     if (result.selectedIndex >= candidates.length) result.selectedIndex = -1;

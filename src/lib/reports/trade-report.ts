@@ -1,5 +1,6 @@
 import type { RowDataPacket } from 'mysql2';
 import { getPool } from '@/lib/db';
+import { coinone } from '@/lib/exchanges/coinone';
 
 /**
  * 정기 거래 리포트 빌더 — 분석 기간(rangeStart~rangeEnd) 의 거래·잔액 변동을 집계해
@@ -113,7 +114,9 @@ interface FetchOptions {
  */
 export async function fetchOrderRows(opts: FetchOptions): Promise<OrderRow[]> {
   const pool = getPool();
-  const prefetchStart = new Date(opts.rangeStart.getTime() - (opts.prefetchDays ?? 30) * 86400_000);
+  // 365일로 확장: DRY_RUN 기간 동안 체결된 매수 주문(status='dry_run')도
+  // 원가 계산(LIFO stack)에 포함해야 매도 손익이 정확히 산출됨.
+  const prefetchStart = new Date(opts.rangeStart.getTime() - (opts.prefetchDays ?? 365) * 86400_000);
   const params: Array<string | Date> = [prefetchStart, opts.rangeEnd];
   let marketClause = '';
   if (opts.market && opts.market !== 'all') {
@@ -130,7 +133,7 @@ export async function fetchOrderRows(opts: FetchOptions): Promise<OrderRow[]> {
             COALESCE(MAX(e.executed_at), o.updated_at, o.created_at) AS ts
        FROM orders o
        LEFT JOIN executions e ON e.order_id = o.id
-      WHERE o.status = 'filled'
+      WHERE o.status IN ('filled', 'dry_run')
         AND o.side IN ('buy','sell')
         AND o.created_at >= ?
         AND o.created_at <= ?
@@ -249,27 +252,216 @@ export function formatReportMessage(rep: TradeReport, totalKRW: number, baseline
   lines.push('*거래 요약*');
   lines.push(`• 매수 ${rep.buys}건 / ${fmtKRWPlain(rep.buysAmountKRW)}`);
   lines.push(`• 매도 ${rep.sells}건 / ${fmtKRWPlain(rep.sellsAmountKRW)}`);
-  lines.push(`• 헤더 P&L (단순 합산): ${fmtKRW(rep.headerPnlKRW)}  ⚠ 미체결 매수 영향 가능`);
-  lines.push(`• 실현 P&L (LIFO 페어): ${fmtKRW(rep.lifoPnlKRW)} (수수료 차감)`);
+  lines.push(`• 헤더 PnL (단순 합산): ${fmtKRW(rep.headerPnlKRW)}  ⚠ 미체결 매수 영향 가능`);
+  lines.push(`• 실현 PnL (LIFO 페어): ${fmtKRW(rep.lifoPnlKRW)} (수수료 차감)`);
   if (rep.perSymbol.length > 0) {
     lines.push('');
-    lines.push(`*매도 발생 종목 손익 (${rep.perSymbol.length}건)*`);
+    lines.push(`*종목별 실현 손익 (${rep.perSymbol.length}종목)*`);
     for (const p of rep.perSymbol.slice(0, 10)) {
-      const icon = p.realizedKRW > 0 ? '🔴' : (p.realizedKRW < 0 ? '🔵' : '⚪');
-      lines.push(`${icon} ${p.symbol} ${fmtKRW(p.realizedKRW)} (매도 ${p.sellCount}건)`);
+      const icon = p.realizedKRW > 0 ? '📈 수익' : (p.realizedKRW < 0 ? '📉 손실' : '➖ 보합');
+      lines.push(`${icon}: ${p.symbol}  ${fmtKRW(p.realizedKRW)} (매도 ${p.sellCount}건)`);
     }
     if (rep.perSymbol.length > 10) {
       lines.push(`  …외 ${rep.perSymbol.length - 10}종목`);
     }
   } else {
     lines.push('');
-    lines.push('*매도 발생 종목 없음 — 실현 손익 산정 대상 없음*');
+    lines.push('*분석 기간 내 매도 없음*');
   }
   if (rep.churnSymbols.length > 0) {
     lines.push('');
     lines.push('*경고*');
     lines.push(`• 회전매매: ${rep.churnSymbols.join(', ')} (사이클 ≥ ${FEE_THRESHOLD_CYCLES})`);
   }
+  return lines.join('\n');
+}
+
+// ─── 매수/매도 후보 종목 조회 ────────────────────────────────────────────────
+
+export interface CandidateSymbol {
+  symbol: string;
+  currentPrice: number;
+  rsi4h: number;
+  emaTrend: 'BULL' | 'BEAR';
+  emaGapPct: number;
+  change24hPct: number;
+  backtestApproved: boolean;
+}
+
+export interface CandidatesResult {
+  buySignals: CandidateSymbol[];    // RSI < 30
+  buyNearby: CandidateSymbol[];     // RSI 30~38
+  sellWatch: CandidateSymbol[];     // 보유 중 RSI > 65 또는 24h -5% 이상
+  scannedAt: string;
+}
+
+function calcRsi(closes: number[], n = 14): number | null {
+  if (closes.length < n + 2) return null;
+  const gains = closes.slice(1).map((v, i) => Math.max(v - closes[i], 0));
+  const losses = closes.slice(1).map((v, i) => Math.max(closes[i] - v, 0));
+  let ag = gains.slice(0, n).reduce((s, v) => s + v, 0) / n;
+  let al = losses.slice(0, n).reduce((s, v) => s + v, 0) / n;
+  for (let i = n; i < gains.length; i++) {
+    ag = (ag * (n - 1) + gains[i]) / n;
+    al = (al * (n - 1) + losses[i]) / n;
+  }
+  return al === 0 ? 100 : 100 - 100 / (1 + ag / al);
+}
+
+function calcEma(closes: number[], n: number): number {
+  const k = 2 / (n + 1);
+  return closes.reduce((e, p) => p * k + e * (1 - k));
+}
+
+/** 현재 분석 중인 유니버스 심볼 + 백테스트 승인 목록 조회 */
+async function loadUniverseAndApproved(): Promise<{ symbols: string[]; approved: Set<string> }> {
+  const pool = getPool();
+  const [[uRows], [btRows]] = await Promise.all([
+    pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT symbol FROM symbol_universe
+       WHERE refreshed_at = (SELECT MAX(refreshed_at) FROM symbol_universe)
+       ORDER BY rank_pos ASC LIMIT 25`,
+    ),
+    pool.query<RowDataPacket[]>(
+      `SELECT value FROM system_config WHERE \`key\` = 'backtest_approved_symbols' LIMIT 1`,
+    ),
+  ]);
+  const symbols = uRows.map(r => String(r.symbol));
+  const approved = new Set<string>();
+  if (btRows[0]?.value) {
+    try {
+      const parsed = JSON.parse(btRows[0].value as string) as Array<{ symbol: string }>;
+      for (const s of parsed) approved.add(s.symbol);
+    } catch { /* ignore */ }
+  }
+  return { symbols, approved };
+}
+
+/**
+ * 현재 유니버스 심볼의 RSI·EMA를 조회해 매수/매도 후보를 반환한다.
+ * 실패해도 빈 결과를 반환해 리포트 전송을 막지 않는다.
+ */
+export async function fetchCurrentCandidates(): Promise<CandidatesResult> {
+  const empty: CandidatesResult = { buySignals: [], buyNearby: [], sellWatch: [], scannedAt: new Date().toISOString() };
+  try {
+    const [{ symbols, approved }, balances] = await Promise.all([
+      loadUniverseAndApproved(),
+      coinone.getBalances().catch(() => [] as Awaited<ReturnType<typeof coinone.getBalances>>),
+    ]);
+    const heldSymbols = new Set(
+      balances
+        .filter(b => b.currency !== 'KRW' && (Number(b.free) + Number(b.locked)) > 0.00001)
+        .map(b => `KRW-${b.currency}`),
+    );
+
+    const buySignals: CandidateSymbol[] = [];
+    const buyNearby: CandidateSymbol[] = [];
+    const sellWatch: CandidateSymbol[] = [];
+
+    await Promise.allSettled(symbols.map(async (symbol) => {
+      try {
+        const currency = symbol.replace('KRW-', '');
+        const [candles, ticker] = await Promise.all([
+          coinone.getCandles(symbol, '4h', 80).catch(() => null),
+          coinone.getTicker(symbol).catch(() => null),
+        ]);
+        if (!candles || candles.length < 20 || !ticker) return;
+
+        const closes = candles.map(c => c.close);
+        const rsi = calcRsi(closes);
+        if (rsi == null) return;
+
+        const ema20 = calcEma(closes.slice(-20), 20);
+        const ema60 = calcEma(closes.slice(-Math.min(60, closes.length)), Math.min(60, closes.length));
+        const emaGapPct = ema60 > 0 ? (ema20 / ema60 - 1) * 100 : 0;
+        const emaTrend: 'BULL' | 'BEAR' = ema20 > ema60 ? 'BULL' : 'BEAR';
+
+        // 24h 변화
+        const first = ticker.price; // fallback
+        const turl = `https://api.coinone.co.kr/public/v2/ticker_new/KRW/${currency}`;
+        let change24hPct = 0;
+        let currentPrice = ticker.price;
+        try {
+          const res = await fetch(turl, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(4000) });
+          const td = await res.json() as { tickers: Array<{ last: string; first: string }> };
+          const t = td.tickers?.[0];
+          if (t) {
+            currentPrice = parseFloat(t.last);
+            const f = parseFloat(t.first);
+            change24hPct = f > 0 ? (currentPrice - f) / f * 100 : 0;
+          }
+        } catch { currentPrice = first; }
+
+        const cs: CandidateSymbol = {
+          symbol,
+          currentPrice,
+          rsi4h: rsi,
+          emaTrend,
+          emaGapPct,
+          change24hPct,
+          backtestApproved: approved.has(symbol),
+        };
+
+        // 매수 판정 (보유 중이 아닌 심볼만)
+        if (!heldSymbols.has(symbol)) {
+          if (rsi < 30)       buySignals.push(cs);
+          else if (rsi < 38)  buyNearby.push(cs);
+        }
+
+        // 매도 관찰 (보유 중인 심볼)
+        if (heldSymbols.has(symbol) && (rsi > 65 || change24hPct <= -5)) {
+          sellWatch.push(cs);
+        }
+      } catch { /* 심볼별 오류 무시 */ }
+    }));
+
+    buySignals.sort((a, b) => a.rsi4h - b.rsi4h);
+    buyNearby.sort((a, b) => a.rsi4h - b.rsi4h);
+
+    return { buySignals, buyNearby, sellWatch, scannedAt: new Date().toISOString() };
+  } catch (e) {
+    console.warn('[trade-report] fetchCurrentCandidates 실패:', e instanceof Error ? e.message : e);
+    return empty;
+  }
+}
+
+/** 후보 종목 섹션 포맷 (Slack mrkdwn + Telegram HTML 공용) */
+export function formatCandidatesSection(c: CandidatesResult): string {
+  const lines: string[] = ['', '*📊 매수/매도 후보 종목*'];
+
+  // 매수 신호 (RSI<30)
+  if (c.buySignals.length > 0) {
+    lines.push('🔥 매수 신호 (RSI 30 이하)');
+    for (const s of c.buySignals) {
+      const bt = s.backtestApproved ? '[BT통과]' : '[관찰]';
+      const arr = s.change24hPct >= 0 ? '▲' : '▼';
+      lines.push(`  • ${s.symbol.replace('KRW-','')}  RSI ${s.rsi4h.toFixed(0)}  ${arr}${Math.abs(s.change24hPct).toFixed(1)}%  ${bt}`);
+    }
+  }
+
+  if (c.buyNearby.length > 0) {
+    lines.push('⚡ 매수 근접 (RSI 30~38)');
+    for (const s of c.buyNearby) {
+      const bt = s.backtestApproved ? '[BT통과]' : '[관찰]';
+      const arr = s.change24hPct >= 0 ? '▲' : '▼';
+      lines.push(`  • ${s.symbol.replace('KRW-','')}  RSI ${s.rsi4h.toFixed(0)}  ${arr}${Math.abs(s.change24hPct).toFixed(1)}%  ${bt}`);
+    }
+  }
+
+  if (c.buySignals.length === 0 && c.buyNearby.length === 0) {
+    lines.push('매수 후보 없음 (전 심볼 RSI 38 이상)');
+  }
+
+  if (c.sellWatch.length > 0) {
+    lines.push('⚠️ 보유 종목 매도 관찰');
+    for (const s of c.sellWatch) {
+      const reason = s.rsi4h > 65 ? `RSI 과매수(${s.rsi4h.toFixed(0)})` : `급락(${s.change24hPct.toFixed(1)}%)`;
+      lines.push(`  • ${s.symbol.replace('KRW-','')}  ${reason}`);
+    }
+  }
+
+  const kst = new Date(c.scannedAt).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  lines.push(`${kst} KST 기준 | BT통과=백테스트통과`);
   return lines.join('\n');
 }
 

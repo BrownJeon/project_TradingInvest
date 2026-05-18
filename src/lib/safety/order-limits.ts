@@ -47,17 +47,35 @@ async function getSymbolLists(): Promise<{ allowed: string[]; blocked: string[] 
   try {
     const pool = getPool();
     const [rows] = await pool.query<(RowDataPacket & { key: string; value: string })[]>(
-      "SELECT `key`, value FROM system_config WHERE `key` IN ('safety_allowed_symbols','safety_blocked_symbols')",
+      "SELECT `key`, value FROM system_config WHERE `key` IN ('safety_allowed_symbols','safety_blocked_symbols','pump_temp_allowed_symbols')",
     );
-    const map: Record<string, string[]> = {};
+    const map: Record<string, unknown> = {};
     for (const r of rows) {
-      const parsed = JSON.parse(r.value);
-      if (Array.isArray(parsed)) map[r.key] = parsed as string[];
+      try { map[r.key] = JSON.parse(r.value); } catch { /* ignore */ }
     }
-    return {
-      allowed: map['safety_allowed_symbols'] ?? [],
-      blocked: map['safety_blocked_symbols'] ?? [],
-    };
+    const allowed = Array.isArray(map['safety_allowed_symbols'])
+      ? (map['safety_allowed_symbols'] as string[]).slice()
+      : [];
+    const blocked = Array.isArray(map['safety_blocked_symbols'])
+      ? (map['safety_blocked_symbols'] as string[])
+      : [];
+
+    // 펌프 감지가 임시로 허용한 심볼을 화이트리스트에 OR 합산.
+    // 화이트리스트가 명시적으로 채워져 있을 때만 의미가 있으므로(opt-in)
+    // allowed.length > 0 일 때만 보강한다. (allowed가 비어있으면 전체 허용 모드 — 합산 불필요)
+    if (allowed.length > 0 && Array.isArray(map['pump_temp_allowed_symbols'])) {
+      const now = Date.now();
+      for (const entry of map['pump_temp_allowed_symbols'] as unknown[]) {
+        if (!entry || typeof entry !== 'object') continue;
+        const sym = (entry as { symbol?: unknown }).symbol;
+        const exp = (entry as { expiresAt?: unknown }).expiresAt;
+        if (typeof sym !== 'string' || typeof exp !== 'string') continue;
+        const t = Date.parse(exp);
+        if (!Number.isFinite(t) || t <= now) continue;
+        if (!allowed.includes(sym)) allowed.push(sym);
+      }
+    }
+    return { allowed, blocked };
   } catch {
     return { allowed: [], blocked: [] };
   }

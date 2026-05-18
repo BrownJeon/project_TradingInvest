@@ -18,10 +18,10 @@ describe('DEFAULT_STYLE_CONFIG — 단일 투자성향 (2026-05-09 단일화)', 
     }
   });
 
-  test('매도 AI confidence 임계 — 설정 의도 확인 (매수 40%, 매도 45%)', () => {
-    // 매도 confidence 를 매수보다 높게 설정: 손실 중 저신뢰 매도 자동제출 차단 (2026-05-11 정책)
+  test('매도 AI confidence 임계 — 설정 의도 확인 (매수 40%, 매도 35%)', () => {
+    // 매도 confidence 를 매수보다 낮게 설정: 손실 중 AI 매도 더 잘 통과 (2026-05-12 손익비 개선)
     expect(DEFAULT_STYLE_CONFIG.minAiConfidence).toBe(40);
-    expect(DEFAULT_STYLE_CONFIG.minSellAiConfidence).toBe(45);
+    expect(DEFAULT_STYLE_CONFIG.minSellAiConfidence).toBe(35);
   });
 
   test('트레일링 스탑 — drawdownPct < activatePct', () => {

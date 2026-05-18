@@ -2,7 +2,7 @@ import { coinone } from '@/lib/exchanges/coinone';
 
 /**
  * 코인 거시 지표 — 분석가 프롬프트 보강용.
- *  - BTC 24h 변화율: coinone candles 1h × 24개로 계산
+ *  - BTC 6h 변화율: coinone candles 1h × 6개로 계산
  *  - BTC 도미넌스: CoinGecko global API (`/api/v3/global`)
  *  - Fear & Greed Index: alternative.me (`/fng/`)
  *  - USD/KRW 24h 변화율: frankfurter API
@@ -24,17 +24,30 @@ export interface CryptoMacro {
 
 let prevUsdKrw: { rate: number; ts: number } | null = null;
 
-async function fetchBtc24hChange(): Promise<number | null> {
+// 심볼별 6h 변동률 캐시 (key: symbol, 5분 TTL)
+const symbolChangeCache = new Map<string, { value: number | null; ts: number }>();
+
+/** 특정 심볼의 최근 6시간 변동률 조회 (1h 캔들 7개 기준). */
+export async function fetchSymbol6hChange(symbol: string): Promise<number | null> {
+  const cached = symbolChangeCache.get(symbol);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.value;
   try {
-    const candles = await coinone.getCandles('KRW-BTC', '1h', 30);
-    if (candles.length < 25) return null;
-    const last = candles[candles.length - 1].close;
-    const prior = candles[candles.length - 25].close;  // 24시간 전
+    const candles = await coinone.getCandles(symbol, '1h', 8);
+    if (candles.length < 7) return null;
+    const last  = candles[candles.length - 1].close;
+    const prior = candles[candles.length - 7].close; // 6시간 전
     if (prior <= 0) return null;
-    return ((last - prior) / prior) * 100;
+    const value = ((last - prior) / prior) * 100;
+    symbolChangeCache.set(symbol, { value, ts: Date.now() });
+    return value;
   } catch {
+    symbolChangeCache.set(symbol, { value: null, ts: Date.now() });
     return null;
   }
+}
+
+async function fetchBtc24hChange(): Promise<number | null> {
+  return fetchSymbol6hChange('KRW-BTC');
 }
 
 async function fetchBtcDominance(): Promise<number | null> {
@@ -115,4 +128,5 @@ export async function fetchCryptoMacro(): Promise<CryptoMacro> {
 export function clearCryptoMacroCache(): void {
   cache = null;
   prevUsdKrw = null;
+  symbolChangeCache.clear();
 }

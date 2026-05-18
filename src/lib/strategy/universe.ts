@@ -70,6 +70,8 @@ const MAJOR_COINS_ALLOWLIST = new Set([
   'KRW-NEAR', 'KRW-APT', 'KRW-ARB', 'KRW-OP', 'KRW-TRX',
   'KRW-XLM', 'KRW-VET', 'KRW-ALGO', 'KRW-SAND', 'KRW-MANA',
   'KRW-AXS', 'KRW-THETA', 'KRW-FTM', 'KRW-HBAR', 'KRW-ICP',
+  // 코인원 거래대금 상위 추가 (2026-05-15)
+  'KRW-RIVER', 'KRW-SUI', 'KRW-XDC', 'KRW-KAIA', 'KRW-NFT', 'KRW-BABY',
 ]);
 
 export interface UniverseEntry {
@@ -172,6 +174,9 @@ export async function refreshUniverse(force = false): Promise<{ refreshed: boole
  * 최신 universe에서 거래대금 상위 N개 심볼 반환 (기본 20개).
  * 30분 초과 stale이면 빈 배열.
  *
+ * 백테스트 데이터가 있으면 승인된 심볼을 우선 선정 (BTC/ETH 항상 포함).
+ * 없으면 기존 volume-top 방식으로 반환.
+ *
  * @param universeSource Phase 1B 추가:
  *   - 'volume-top' → 모든 tier (현행 동작, 기본값)
  *   - 'top50'      → tier='core' 만 (시총 1~50)
@@ -201,7 +206,35 @@ export async function getUniverseSymbols(
      ORDER BY rank_pos ASC LIMIT ?`,
     [latest[0].refreshed_at, topN],
   );
-  return rows.map(r => r.symbol as string);
+  const volumeTopSymbols = rows.map(r => r.symbol as string);
+
+  // 백테스트 승인 데이터가 있으면 승인 심볼 우선 구성 (BTC/ETH 강제 포함)
+  try {
+    const { getApprovedSymbols } = await import('./backtest-runner');
+    const approved = await getApprovedSymbols();
+    if (approved && approved.length > 0) {
+      const approvedSet = new Set(approved.map(s => s.symbol));
+      // BTC/ETH는 항상 포함
+      for (const sym of FORCED_CORE_SYMBOLS) approvedSet.add(sym);
+
+      // volume-top 중 승인된 심볼만 순서 유지하여 반환
+      const filtered = volumeTopSymbols.filter(s => approvedSet.has(s));
+      // 승인됐지만 volume-top에 없는 심볼 뒤에 추가 (universe TTL 내 후보군 밖 드문 케이스)
+      const fromApproved = approved
+        .map(a => a.symbol)
+        .filter(s => !filtered.includes(s) && !volumeTopSymbols.includes(s));
+      const combined = [...filtered, ...fromApproved].slice(0, topN);
+      if (combined.length > 0) {
+        console.log(`[universe] backtest-approved filter: ${volumeTopSymbols.length} → ${combined.length} (approved=${approved.length})`);
+        return combined;
+      }
+    }
+  } catch (e) {
+    // 백테스트 모듈 미존재·오류 시 기존 방식으로 fallback (비차단)
+    console.warn('[universe] getApprovedSymbols 조회 실패 — volume-top fallback:', e instanceof Error ? e.message : e);
+  }
+
+  return volumeTopSymbols;
 }
 
 /** 현재 universe 스냅샷 (UI/로그용) */

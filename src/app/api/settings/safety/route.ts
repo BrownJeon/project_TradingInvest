@@ -42,7 +42,8 @@ export async function GET() {
   const overrides = await getOverrides();
   const pool = getPool();
 
-  const dryRun           = overrides['safety_dry_run']           !== undefined ? Boolean(overrides['safety_dry_run'])           : (process.env.DRY_RUN !== 'false');
+  // DB 값이 없을 때만 env 폴백 — isDryRun()과 동일 우선순위 (DB > env, env 기본값=true)
+  const dryRun           = overrides['safety_dry_run']           !== undefined ? Boolean(overrides['safety_dry_run'])           : (String(process.env.DRY_RUN ?? 'true').toLowerCase() !== 'false');
   const killSwitch       = overrides['safety_kill_switch']       !== undefined ? Boolean(overrides['safety_kill_switch'])       : (process.env.KILL_SWITCH === 'true');
   // 정책: 한도는 % 단일 출처. KRW 고정 한도 폐기 (2026-05-07).
   const orderMaxPct      = overrides['safety_order_max_pct']      !== undefined ? Number(overrides['safety_order_max_pct'])      : 0;

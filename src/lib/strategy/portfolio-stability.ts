@@ -113,14 +113,21 @@ function calcCoreRatio(
   return coreSum / totalSum;
 }
 
-/** 같은 심볼로 최근 24h 내 EXECUTED/ACCEPTED/AUTO_SUBMITTED/APPROVED buy 시그널 카운트. */
+/**
+ * 같은 심볼로 최근 24h 내 실제로 체결됐거나 진행 중인 buy 주문 수 카운트.
+ * signals 테이블 대신 orders 테이블 기준으로 판단한다.
+ *
+ * 기존 signals.auto_submitted 카운트는 dry_run·취소·실패된 주문도 포함해
+ * 실거래 없이도 하루 2건만 AI 승인되면 이후 24h 전체가 차단되는 버그가 있었음.
+ */
 async function countRecentBuysForSymbol(symbol: string): Promise<number> {
   const pool = getPool();
   const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT COUNT(*) AS n FROM signals
+    `SELECT COUNT(*) AS n FROM orders
      WHERE symbol = ? AND side = 'buy'
-       AND status IN ('executed','accepted','auto_submitted','approved')
-       AND created_at > DATE_SUB(NOW(), INTERVAL 24 HOUR)`,
+       AND status IN ('filled', 'accepted', 'partially_filled')
+       AND created_at > DATE_SUB(NOW(), INTERVAL 24 HOUR)
+       AND source IN ('signal', 'auto')`,
     [symbol],
   );
   return Number(rows[0]?.n ?? 0);

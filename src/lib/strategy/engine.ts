@@ -21,7 +21,8 @@ import { prefilterCandidate } from '@/lib/strategy/ai-prefilter';
 import { formatSkipReason, formatPrefilterReason } from '@/lib/strategy/skip-reason-formatter';
 import { buildRegimeBucket, lookupRecentSkip, getRegimePerformance } from '@/lib/strategy/ai-dedup';
 import { checkPortfolioStability } from '@/lib/strategy/portfolio-stability';
-import { fetchCryptoMacro } from '@/lib/strategy/macro-crypto';
+import { fetchCryptoMacro, fetchSymbol6hChange } from '@/lib/strategy/macro-crypto';
+import { sendAlert } from '@/lib/notify';
 import { refreshUniverse, getUniverseSymbols } from '@/lib/strategy/universe';
 import type { Candle, Ticker } from '@/lib/exchanges/types';
 import type { StrategyMeta } from './rules/types';
@@ -667,10 +668,19 @@ async function processStopLossBypass(
 
           const peakGainPct = ((peak - avgEntry) / avgEntry) * 100;
           const drawdownPct = ((peak - currentPrice) / peak) * 100;
-          if (peakGainPct >= style.trailingActivatePct && drawdownPct >= style.trailingDrawdownPct) {
+          // ATR 기반 동적 drawdown: max(trailingDrawdownPct_min, atr/entryPrice*1.5*100)
+          // ATR 없으면 고정값(trailingDrawdownPct) 유지 (fallback).
+          const atrBasedDrawdown = (atr != null && avgEntry > 0)
+            ? (atr / avgEntry) * 1.5 * 100
+            : null;
+          const MAX_TRAILING_DRAWDOWN = style.trailingActivatePct - 0.5;
+          const effectiveDrawdownPct = atrBasedDrawdown != null
+            ? Math.min(MAX_TRAILING_DRAWDOWN, Math.max(style.trailingDrawdownPct_min ?? style.trailingDrawdownPct, atrBasedDrawdown))
+            : style.trailingDrawdownPct;
+          if (peakGainPct >= style.trailingActivatePct && drawdownPct >= effectiveDrawdownPct) {
             isStopLoss = true;
             exitKind = 'trailing_stop';
-            trigger = `trailing peak=${Math.round(peak).toLocaleString('ko-KR')} (+${peakGainPct.toFixed(2)}%) → drawdown ${drawdownPct.toFixed(2)}% ≥ ${style.trailingDrawdownPct}%`;
+            trigger = `trailing peak=${Math.round(peak).toLocaleString('ko-KR')} (+${peakGainPct.toFixed(2)}%) → drawdown ${drawdownPct.toFixed(2)}% ≥ ${effectiveDrawdownPct.toFixed(2)}%${atrBasedDrawdown != null ? ` (ATR기반: ${atrBasedDrawdown.toFixed(2)}%)` : ''}`;
           }
         } else {
           // peak 미확보 시 현재가를 초기 peak로 저장
@@ -868,10 +878,9 @@ async function applyFilters(
   survived = stabilityChecked;
   if (survived.length === 0) return { needsAi: [], regimeBucket: null };
 
-  // 1.7) 손실 중 추가매수(물타기) 차단 — heldEntry.avgPrice 대비 -1% 이상 손실이면 buy candidate skip.
-  // 물타기 직후 stop_loss 즉시 청산되는 사이클 봉쇄. 분석가 confidence 는 prefilter 후에 결정되므로
-  // 여기서는 단순 손실% 임계로만 판정 (보수적).
-  const LOSS_BLOCK_PCT = -1.0;
+  // 1.7) 손실 중 추가매수(물타기) 완전 차단 — heldEntry.avgPrice 대비 현재가가 조금이라도 낮으면 buy candidate skip.
+  // 0%로 변경: 어떤 손실이든 추가매수 차단. 물타기 직후 stop_loss 즉시 청산되는 사이클 봉쇄 (2026-05-12).
+  const LOSS_BLOCK_PCT = -0.3;
   const heldEntryForLossCheck = heldAmounts.get(symbol);
   if (heldEntryForLossCheck && heldEntryForLossCheck.avgPrice && ticker.price > 0) {
     const lossPct = ((ticker.price - heldEntryForLossCheck.avgPrice) / heldEntryForLossCheck.avgPrice) * 100;
@@ -1195,6 +1204,26 @@ async function fallbackPerSymbol(
   console.log(`[ai-batch] fallback: ${fallbackCount} held per-symbol, ${skippedCount} non-held skipped (${reason})`);
 }
 
+/**
+ * trading_no_buy_hours DB 설정을 읽어 현재 시각이 신규 매수 차단 시간대인지 반환 (KST 기준).
+ * 빈 배열이면 항상 false (비활성). 매도·손절은 시간 제한 없이 항상 허용.
+ */
+async function isNoBuyHour(): Promise<boolean> {
+  try {
+    const pool = getPool();
+    const [rows] = await pool.query<(RowDataPacket & { value: string })[]>(
+      "SELECT value FROM system_config WHERE `key` = 'trading_no_buy_hours' LIMIT 1",
+    );
+    if (rows.length === 0) return false;
+    const hours: unknown[] = JSON.parse(rows[0].value);
+    if (!Array.isArray(hours) || hours.length === 0) return false;
+    const kstHourStr = new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul', hour: 'numeric', hour12: false });
+    return hours.map(String).includes(String(Number(kstHourStr)));
+  } catch {
+    return false;  // 설정 조회 실패 시 차단하지 않음 (보수적)
+  }
+}
+
 /** 활성 전략 평가. 쿨다운이 끝난 전략이 하나라도 있으면 전체 종목을 재평가한다. */
 export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResult> {
   if (!(await isAnalystEnabled())) {
@@ -1202,6 +1231,25 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
   }
 
   const pool = getPool();
+
+  // 매 cron tick마다 안전장치 현황 로그 — 소스(DB/env) 포함
+  {
+    const { isDryRun } = await import('@/lib/safety/dry-run');
+    const { isKillSwitchActive } = await import('@/lib/safety/kill-switch');
+    const [dryRun, killSwitch, scRows] = await Promise.all([
+      isDryRun(),
+      isKillSwitchActive(),
+      pool.query<(RowDataPacket & { value: string })[]>(
+        "SELECT value FROM system_config WHERE `key` = 'safety_allowed_symbols' LIMIT 1",
+      ),
+    ]);
+    const dbAllowed: string[] = (() => {
+      try { return JSON.parse((scRows[0] as RowDataPacket[])[0]?.value ?? '[]') as string[]; } catch { return []; }
+    })();
+    const allowedSrc = dbAllowed.length > 0 ? `DB:[${dbAllowed.join(',')}]` : 'ALL(무제한)';
+    console.log(`[safety] DRY_RUN=${dryRun}(DB) KILL_SWITCH=${killSwitch}(DB) ALLOWED=${allowedSrc}`);
+  }
+
   const [rows] = await pool.query<StrategyRow[]>(
     `SELECT id, enabled, backtest_interval_h, next_backtest_at FROM strategies WHERE enabled = 1`,
   );
@@ -1232,6 +1280,45 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
   const activeStrategies: ActiveStrategy[] = dueStrategies.map(s => ({ id: s.id, meta: s.meta }));
   const symbols = await getEvalSymbols(heldAmounts, style);
 
+  // ─── Regime Hard Gate: 하락장 감지 시 신규 매수 차단 ──────────────────────
+  // F&G ≤ 15: 시장 전체 극단적 공포 → 전 심볼 매수 차단 (globalRegimeBlocked)
+  // 심볼별 6h 변동 ≤ -3%: 해당 심볼만 매수 차단 (symbolRegimeBlocked)
+  // 보유 종목 손절/매도는 항상 진행. API 실패 시 gate 미발동 (보수적 fallback).
+  let globalRegimeBlocked = false;
+  const symbolRegimeBlocked = new Set<string>();
+  try {
+    const macro = await fetchCryptoMacro();
+    // F&G 글로벌 체크
+    if (macro.fearGreedIndex != null && macro.fearGreedIndex <= 15) {
+      globalRegimeBlocked = true;
+      console.log(`[regime-gate] GLOBAL BLOCKED: fg=${macro.fearGreedIndex} (극단적 공포 ≤ 15)`);
+      sendAlert('warning', '🚨 Regime Gate: 극단적 공포 감지, 전 심볼 매수 차단',
+        `F&G: ${macro.fearGreedIndex} | BTC Dom: ${macro.btcDominancePct?.toFixed(1) ?? 'N/A'}%`,
+      );
+    }
+    // 심볼별 6h 변동 병렬 조회 (미보유 심볼만)
+    const nonHeldSymbols = symbols.filter(s => !heldAmounts.has(s));
+    const changes = await Promise.all(
+      nonHeldSymbols.map(async s => ({ symbol: s, pct: await fetchSymbol6hChange(s) }))
+    );
+    const blockedByChange = changes.filter(c => c.pct != null && c.pct <= -3);
+    for (const { symbol } of blockedByChange) symbolRegimeBlocked.add(symbol);
+    if (blockedByChange.length > 0) {
+      const detail = blockedByChange.map(c => `${c.symbol}(${c.pct!.toFixed(2)}%)`).join(', ');
+      console.log(`[regime-gate] 심볼별 차단: ${detail}`);
+      sendAlert('warning', '🚨 Regime Gate: 심볼별 하락 감지, 해당 종목 매수 차단', detail);
+    }
+  } catch (e) {
+    console.warn(`[regime-gate] macro 조회 실패 — gate 미발동: ${e instanceof Error ? e.message : e}`);
+  }
+
+  // 야간 매수 차단 (trading_no_buy_hours DB 설정, KST 기준). 매도·손절은 항상 허용.
+  const noBuyHour = await isNoBuyHour();
+  if (noBuyHour) {
+    const kstHour = new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul', hour: 'numeric', hour12: false });
+    console.log(`[no-buy-hour] KST ${kstHour}시 — 신규 매수 차단 (매도·손절은 유지)`);
+  }
+
   // 한도 모드 결정:
   //  - 고정 모드 (pct 또는 KRW 설정): defaultAmountKRW = rawMax × 0.998 (fee buffer)
   //  - AUTO 모드 (pct=0 AND krw=0, 즉 무제한 설정): 분석가 confidence 기반 동적 산출.
@@ -1253,14 +1340,25 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
   const results = new Map<string, EvalResult>();
 
   // 1단계: 모든 심볼의 후보 수집 (AI 호출 없음)
+  // globalRegimeBlocked: 전 심볼 매수 차단 (F&G 극단적 공포)
+  // symbolRegimeBlocked: 해당 심볼만 매수 차단 (6h -3% 이상 하락)
   const contexts: CollectedContext[] = [];
   for (const symbol of symbols) {
+    // regime gate: 미보유 종목이 전체 또는 심볼별 차단 대상이면 스킵
+    if ((globalRegimeBlocked || symbolRegimeBlocked.has(symbol)) && !heldAmounts.has(symbol)) {
+      results.set(symbol, { symbol, signalsCreated: 0, rawCandidates: 0 });
+      continue;
+    }
     const ctx = await collectCandidates(symbol, activeStrategies, heldAmounts, defaultAmountKRW, style);
     if (!ctx) continue;
     if (ctx.error) {
       errors.push(`${symbol}: ${ctx.error}`);
       results.set(symbol, { symbol, signalsCreated: 0, error: ctx.error });
       continue;
+    }
+    // 야간 매수 차단: buy 후보 제거 (매도·손절은 유지)
+    if (noBuyHour) {
+      ctx.candidates = ctx.candidates.filter(c => c.side !== 'buy');
     }
     // candidate 0건이라도 보유 종목이면 시나리오 청산(트레일링/시간만료/손절)을 위해 contexts에 포함.
     // 미보유 + candidate 0건만 즉시 종료.
@@ -1316,11 +1414,34 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
 
   // 3단계: 남은 심볼들을 배치 AI 호출로 일괄 처리
   if (needsAiMap.size > 0) {
+    // 백테스트 승인 데이터 한 번만 조회 (배치 전체 공유)
+    let approvedMap = new Map<string, import('./backtest-runner').BacktestApprovedSymbol>();
+    try {
+      const { getApprovedSymbols } = await import('./backtest-runner');
+      const approvedSymbols = await getApprovedSymbols();
+      if (approvedSymbols) {
+        approvedMap = new Map(approvedSymbols.map(s => [s.symbol, s]));
+      }
+    } catch {
+      // 백테스트 모듈 오류 시 무시 (비차단)
+    }
+
     const batchInputs: BatchSymbolInput[] = [];
     for (const [, entry] of needsAiMap) {
       if (!entry.ctx.summary) continue; // summary 없으면 배치 입력 불가 → fallback 경로로
       // regime 누적 성과 조회 (5건 미만이면 null — 프롬프트 미주입)
       const regimeStats = entry.regimeBucket ? await getRegimePerformance(entry.regimeBucket, 30) : null;
+      // 백테스트 메트릭 주입 (있는 경우만)
+      const approvedEntry = approvedMap.get(entry.ctx.symbol);
+      const backtestMetrics = approvedEntry && approvedEntry.tradeCount > 0
+        ? {
+            strategyId: approvedEntry.bestStrategy,
+            winRate:    approvedEntry.winRate,
+            sharpe:     approvedEntry.sharpe,
+            mdd:        approvedEntry.mdd,
+            tradeCount: approvedEntry.tradeCount,
+          }
+        : null;
       batchInputs.push({
         symbol: entry.ctx.symbol,
         candidates: entry.needsAi,
@@ -1329,6 +1450,7 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
         heldQty: entry.ctx.heldQty,
         heldAvgPrice: entry.ctx.heldAvgPrice,
         regimeStats,
+        backtestMetrics,
       });
     }
 

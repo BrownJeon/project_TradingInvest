@@ -32,29 +32,32 @@ export interface StyleConfig {
   limitChasePct: number;
   trailingActivatePct: number;
   trailingDrawdownPct: number;
+  /** trailing stop ATR 기반 동적 drawdown 최소값 (%). ATR/entryPrice×1.5 와 max 취함. */
+  trailingDrawdownPct_min: number;
   /** 하드 손절 임계 (%). 현재가 < 평단가 × (1 - hardStopPct/100) 시 즉시 청산. */
   hardStopPct: number;
 }
 
 /** 단일 기본 설정 — 기존 aggressive 기준으로 통합 */
 export const DEFAULT_STYLE_CONFIG: StyleConfig = {
-  rsiBuyThreshold:     45,
+  rsiBuyThreshold:     30,   // 45→30: 전통 과매도 기준으로 하향 (falling knife 진입 차단, 2026-05-12)
   rsiSellThreshold:    55,
   rsiSellPriceMult:    1.00,
   minProfitMargin:     0.003,
   rebuyCooldownMin:    5,
   minAiConfidence:     40,  // 35→40: 저품질 신호 자동제출 감소 (2026-05-11 투자성향 통합 후 조정)
-  minSellAiConfidence: 45,  // 30→45: 손실 중 AI 30% 매도 자동제출 차단 (ICP -11.58% 사례)
+  minSellAiConfidence: 35,  // 45→35: 손절 AI 매도 더 잘 통과 (2026-05-12 손익비 개선)
   atrStopMult:         2.0,
   minRWinPct:          0.7,
   universeSource:      'volume-top',
   btcEthCoreRatioMin:  0.15,  // 5%→15%: 통합 후 portfolio_stability 완전 무력화 방지 (2026-05-11)
-  maxPositionsPerSymbol: 5,
+  maxPositionsPerSymbol: 2,   // 5→2: 물타기 허용 구조 차단 (2026-05-12)
   holdingPeriodHours:  { min: 1, max: 48 },
-  targetProfitPct:     1.5,
+  targetProfitPct:     2.5,  // 1.5→2.5: 손익비 개선 (stop 1.5% / target 2.5%, 2026-05-12)
   limitChasePct:       0.005,
   trailingActivatePct: 2.5,
   trailingDrawdownPct: 1.5,
+  trailingDrawdownPct_min: 1.5,  // ATR 기반 동적 drawdown 최소값 (2026-05-12)
   hardStopPct:         1.5,  // 하드 손절 -1.5% (2026-05-11: -2% → -1.5% 손실 구조 개선)
 };
 
@@ -66,20 +69,21 @@ const NUMERIC_FIELDS: Array<keyof StyleConfig> = [
   'atrStopMult', 'minRWinPct',
   'btcEthCoreRatioMin', 'maxPositionsPerSymbol',
   'targetProfitPct', 'limitChasePct',
-  'trailingActivatePct', 'trailingDrawdownPct',
+  'trailingActivatePct', 'trailingDrawdownPct', 'trailingDrawdownPct_min',
   'hardStopPct',
 ];
 
-const FIELD_RANGES: Partial<Record<keyof StyleConfig, [number, number]>> = {
-  minAiConfidence:      [10, 100],
-  minSellAiConfidence:  [0,  100],
-  atrStopMult:          [0.5, 10],
-  trailingActivatePct:  [0.5, 20],
-  trailingDrawdownPct:  [0.2, 15],
-  rebuyCooldownMin:     [1,   1440],
-  btcEthCoreRatioMin:   [0,   1],
-  maxPositionsPerSymbol:[1,   20],
-  hardStopPct:          [0.5, 10],
+export const FIELD_RANGES: Partial<Record<keyof StyleConfig, [number, number]>> = {
+  minAiConfidence:         [10, 100],
+  minSellAiConfidence:     [0,  100],
+  atrStopMult:             [0.5, 10],
+  trailingActivatePct:     [0.5, 20],
+  trailingDrawdownPct:     [0.2, 15],
+  trailingDrawdownPct_min: [0.2, 15],
+  rebuyCooldownMin:        [1,   1440],
+  btcEthCoreRatioMin:      [0,   1],
+  maxPositionsPerSymbol:   [1,   20],
+  hardStopPct:             [0.5, 10],
 };
 
 function inRange(field: keyof StyleConfig, val: number): boolean {

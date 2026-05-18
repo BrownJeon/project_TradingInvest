@@ -1,6 +1,6 @@
 import type { Candle } from '@/lib/exchanges/types';
 import type { RuleFunction } from './rules/types';
-import { STYLE_PRESETS } from './style';
+import { DEFAULT_STYLE_CONFIG } from './style';
 
 export interface BacktestConfig {
   feePct: number;    // e.g. 0.05 → 0.05%
@@ -122,7 +122,7 @@ export function runBacktest(
       timestamp: candles[i].ts,
     };
 
-    const signals = ruleFn({ strategyId, symbol, candles: slice, ticker, amountKRW: cash, style: STYLE_PRESETS.neutral });
+    const signals = ruleFn({ strategyId, symbol, candles: slice, ticker, amountKRW: cash, style: DEFAULT_STYLE_CONFIG });
     const nextOpen = candles[i + 1].open;
 
     for (const sig of signals) {

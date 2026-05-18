@@ -6,7 +6,8 @@ export type PrefilterReason =
   | 'atr_zero'
   | 'rsi_extreme_counter'
   | 'strong_counter_trend'
-  | 'blowoff_top';
+  | 'blowoff_top'
+  | 'prefilter_downtrend';
 
 export interface PrefilterDecision {
   verdict: 'pass' | 'skip';
@@ -50,17 +51,32 @@ export function prefilterCandidate(
     return { verdict: 'skip', reason: 'atr_zero', detail: `atr14=${atr14}` };
   }
 
-  // 3) 극단 RSI 역행 — 코인 변동성 ↑ 반영 (기존 85/15 → 90/10)
+  // 3) 극단 RSI 역행 — 30일 실측: RSI≥90 buy 6h 평균 -2.93% → RSI≥85로 완화 (10→15도 동일 방향)
   if (rsi14 != null) {
-    if (side === 'buy' && rsi14 >= 90) {
+    if (side === 'buy' && rsi14 >= 85) {
       return { verdict: 'skip', reason: 'rsi_extreme_counter', detail: `buy at RSI ${rsi14.toFixed(1)}` };
     }
-    if (side === 'sell' && rsi14 <= 10) {
+    if (side === 'sell' && rsi14 <= 15) {
       return { verdict: 'skip', reason: 'rsi_extreme_counter', detail: `sell at RSI ${rsi14.toFixed(1)}` };
     }
   }
 
-  // 4) 강한 하락 추세 매수 필터 — 투자성향 단일화로 항상 허용 (추후 다중 TF 필터로 대체 예정)
+  // 4) 강한 하락 추세 매수 필터 — EMA20이 EMA60보다 1% 이상 아래이고 최근 5봉 close 평균도 EMA20 이하
+  // 매도 시그널은 이 필터를 통과함 (손절·청산은 하락 추세에서도 필요).
+  if (side === 'buy' && ema20 != null && ema60 != null) {
+    if (ema20 < ema60 * 0.99) {
+      // 최근 5봉 close 평균이 ema20 이하인지 확인
+      const recentCloses = candles.slice(-5).map(c => c.close);
+      const avgRecentClose = recentCloses.reduce((s, v) => s + v, 0) / recentCloses.length;
+      if (avgRecentClose <= ema20) {
+        return {
+          verdict: 'skip',
+          reason: 'prefilter_downtrend',
+          detail: `ema20=${ema20.toFixed(0)} < ema60*0.99=${(ema60 * 0.99).toFixed(0)}, avgClose5=${avgRecentClose.toFixed(0)} ≤ ema20`,
+        };
+      }
+    }
+  }
 
   // 5) Blow-off top — 코인은 50% 급등이 흔하므로 임계 상향
   if (side === 'buy' && rsi14 != null && priceChange5 > 50 && rsi14 > 80) {

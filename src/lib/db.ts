@@ -356,6 +356,18 @@ async function setupDB(): Promise<void> {
       INDEX idx_bt_strategy (strategy_id, started_at DESC)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
+
+  await p.query(`
+    CREATE TABLE IF NOT EXISTS strategy_improve_log (
+      id                BIGINT     PRIMARY KEY AUTO_INCREMENT,
+      run_at            DATETIME   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      lookback_hours    INT        NOT NULL DEFAULT 24,
+      analysis_json     JSON       NOT NULL,
+      improvements_json JSON       NOT NULL,
+      applied           TINYINT(1) NOT NULL DEFAULT 0,
+      INDEX idx_run_at (run_at DESC)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
 }
 
 export async function getAccountId(exchange: string, label = 'default'): Promise<number> {

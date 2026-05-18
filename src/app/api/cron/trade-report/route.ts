@@ -4,7 +4,7 @@ import { getPool } from '@/lib/db';
 import { coinone, getAllKrwTickers } from '@/lib/exchanges/coinone';
 import { sendSlackAlert } from '@/lib/notify/slack';
 import { sendTelegramAlert } from '@/lib/notify/telegram';
-import { buildTradeReport, formatReportMessage, fetchPortfolioBaselineKRW } from '@/lib/reports/trade-report';
+import { buildTradeReport, formatReportMessage, fetchPortfolioBaselineKRW, fetchCurrentCandidates, formatCandidatesSection } from '@/lib/reports/trade-report';
 import { parseAnchorList, shouldFireAtAnchorList } from '@/lib/reports/anchor';
 
 export const dynamic = 'force-dynamic';
@@ -109,13 +109,14 @@ export async function POST(req: NextRequest) {
     const rangeStart = last ?? new Date(now.getTime() - intervalMs);
     const rangeEnd = now;
 
-    const [totalKRW, baselineKRW] = await Promise.all([
+    const [totalKRW, baselineKRW, candidates] = await Promise.all([
       computeTotalKRW().catch(() => 0),
       fetchPortfolioBaselineKRW(rangeStart),
+      fetchCurrentCandidates(),
     ]);
 
     const report = await buildTradeReport({ rangeStart, rangeEnd, totalKRW, baselineKRW });
-    const body = formatReportMessage(report, totalKRW, baselineKRW);
+    const body = formatReportMessage(report, totalKRW, baselineKRW) + formatCandidatesSection(candidates);
     const hours = Math.round((rangeEnd.getTime() - rangeStart.getTime()) / 3600_000);
     const title = `거래 리포트 (${hours}h)`;
 

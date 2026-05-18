@@ -86,13 +86,15 @@ export async function lookupRecentSkip(
   const pool = getPool();
 
   try {
+    // JSON_EXTRACT는 문자열을 JSON-quoted 형태("ai_rejected")로 반환 → 평문 비교가 항상 false.
+    // JSON_UNQUOTE로 감싸야 IN/= 비교가 매칭된다 (dedup 0건 회귀 차단, 2026-05-16).
     const [rows] = await pool.query<SignalRow[]>(
       `SELECT reasoning, indicators FROM signals
        WHERE symbol = ? AND strategy_id = ? AND side = ?
          AND status = 'ai_skipped'
          AND created_at > DATE_SUB(NOW(), INTERVAL ? MINUTE)
-         AND JSON_EXTRACT(indicators, '$.ai.regimeBucket') = ?
-         AND JSON_EXTRACT(indicators, '$.ai.skipCategory') IN ('ai_rejected', 'ai_low_confidence')
+         AND JSON_UNQUOTE(JSON_EXTRACT(indicators, '$.ai.regimeBucket')) = ?
+         AND JSON_UNQUOTE(JSON_EXTRACT(indicators, '$.ai.skipCategory')) IN ('ai_rejected', 'ai_low_confidence')
        ORDER BY created_at DESC LIMIT 1`,
       [key.symbol, key.strategyId, key.side, ttl, key.regime],
     );
@@ -158,7 +160,7 @@ export async function getRegimePerformance(
        FROM signals s
        WHERE s.status IN ('auto_submitted','approved','executed','accepted')
          AND s.created_at > DATE_SUB(NOW(), INTERVAL ? DAY)
-         AND JSON_EXTRACT(s.indicators, '$.ai.regimeBucket') = ?
+         AND JSON_UNQUOTE(JSON_EXTRACT(s.indicators, '$.ai.regimeBucket')) = ?
          AND s.price_1h_after IS NOT NULL`,
       [days, regimeBucket],
     );

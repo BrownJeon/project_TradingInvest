@@ -12,7 +12,9 @@ import type { LlmCallOptions, LlmCaller } from './types';
  *  - **동시 호출 시 100% "Execution error" 자종료** → provider.ts 의 cliQueue 로 직렬화
  *  - **순차 호출도 ~30% 간헐 "Execution error"** → provider.ts 에서 2회까지 재시도
  *  - cwd=/tmp : 프로젝트 CLAUDE.md 컨텍스트 격리
- *  - 정상 작동 조합: `claude -p <prompt> --permission-mode bypassPermissions --model sonnet`
+ *  - 정상 작동 조합: `claude -p <prompt> --dangerously-skip-permissions --model sonnet`
+ *  - `--permission-mode bypassPermissions` → v2.0.x에서 "Execution error" 유발 → 사용 금지
+ *  - `--dangerously-skip-permissions` → 동일 권한 우회이며 v2.0.x에서 정상 작동
  */
 export class ClaudeCliCaller implements LlmCaller {
   call(prompt: string, opts: LlmCallOptions = {}): Promise<string> {
@@ -45,7 +47,7 @@ export class ClaudeCliCaller implements LlmCaller {
 
       const proc = spawn('claude', [
         '--print', prompt,
-        '--permission-mode', 'bypassPermissions',
+        '--dangerously-skip-permissions',
         '--model', 'sonnet',
       ], {
         timeout: timeoutMs,
