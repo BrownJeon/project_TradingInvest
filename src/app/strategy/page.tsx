@@ -1,5 +1,2 @@
-import StrategyPage from './StrategyPage';
-
-export default function Page() {
-  return <StrategyPage />;
-}
+import { redirect } from 'next/navigation';
+export default function Page() { redirect('/bot'); }

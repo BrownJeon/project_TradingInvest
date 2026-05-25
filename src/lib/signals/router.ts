@@ -48,14 +48,7 @@ export async function getRouterConfig(): Promise<RouterConfig> {
 }
 
 export async function isAnalystEnabled(): Promise<boolean> {
-  try {
-    const pool = getPool();
-    const [rows] = await pool.query<(RowDataPacket & { value: string })[]>(
-      'SELECT value FROM system_config WHERE `key` = ? LIMIT 1', ['strategy_analyst_enabled'],
-    );
-    if (rows.length > 0) return JSON.parse(rows[0].value) === true;
-  } catch { /* fall through */ }
-  return String(process.env.ANALYST_ENABLED ?? 'false').toLowerCase() === 'true';
+  return true;
 }
 
 /** 분석가 시그널은 항상 자동 제출. 제한은 일일 누적 한도(DAILY_ORDER_MAX_KRW)로만 통제. */

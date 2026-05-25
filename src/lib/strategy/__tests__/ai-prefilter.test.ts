@@ -105,15 +105,27 @@ describe('prefilterCandidate', () => {
     expect(result.reason).toBe('rsi_extreme_counter');
   });
 
-  test('rsi_extreme_counter: buy at RSI 89 passes (boundary)', () => {
+  test('rsi_extreme_counter: buy at RSI 84 passes (임계 85 미만)', () => {
     const candles = Array.from({ length: 5 }, () => baseCandle());
     const result = prefilterCandidate(
       baseCandidate({ side: 'buy' }),
-      baseSummary({ rsi14: 89 }),
+      baseSummary({ rsi14: 84 }),
       candles,
       'neutral',
     );
     expect(result.verdict).toBe('pass');
+  });
+
+  test('rsi_extreme_counter: buy at RSI 85 is blocked (임계 85 적용)', () => {
+    const candles = Array.from({ length: 5 }, () => baseCandle());
+    const result = prefilterCandidate(
+      baseCandidate({ side: 'buy' }),
+      baseSummary({ rsi14: 85 }),
+      candles,
+      'neutral',
+    );
+    expect(result.verdict).toBe('skip');
+    expect(result.reason).toBe('rsi_extreme_counter');
   });
 
   test('rsi_extreme_counter: sell at RSI 10 (코인 임계 하향)', () => {

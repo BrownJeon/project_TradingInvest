@@ -60,6 +60,25 @@ async function getSymbolLists(): Promise<{ allowed: string[]; blocked: string[] 
       ? (map['safety_blocked_symbols'] as string[])
       : [];
 
+    // 보유 중인 심볼은 자동 허용 (손절/익절 실행 가능해야 함).
+    // allowed가 비어있으면 전체 허용 모드이므로 의미 없지만, 명시적 화이트리스트
+    // 운영 시 손절 차단을 방지하기 위해 보유 심볼을 강제로 추가한다.
+    try {
+      const [heldRows] = await pool.query<RowDataPacket[]>(
+        `SELECT DISTINCT currency FROM holdings
+         WHERE currency != 'KRW' AND balance > 0
+         ORDER BY snapshot_at DESC`,
+      );
+      for (const r of heldRows as Array<{ currency: string }>) {
+        const sym = `KRW-${r.currency}`;
+        if (!blocked.includes(sym) && !allowed.includes(sym)) {
+          allowed.push(sym);
+        }
+      }
+    } catch (e) {
+      console.warn('[order-limits] holdings 자동 허용 조회 실패:', e instanceof Error ? e.message : e);
+    }
+
     // 펌프 감지가 임시로 허용한 심볼을 화이트리스트에 OR 합산.
     // 화이트리스트가 명시적으로 채워져 있을 때만 의미가 있으므로(opt-in)
     // allowed.length > 0 일 때만 보강한다. (allowed가 비어있으면 전체 허용 모드 — 합산 불필요)

@@ -27,10 +27,10 @@ export interface Stage1Result {
 }
 
 const STAGE1_TIMEOUT_MS_FALLBACK = 60_000; // DB stage1_timeout_ms 미설정 시 기본 60s
-const PASS_EV_MIN = 0.5;
-const PASS_CONF_MIN = 0.70;
-const REJECT_EV_MAX = -0.3;
-const REJECT_CONF_MAX = 0.40;
+const PASS_EV_MIN = 0.3;      // 0.5 → 0.3: pass 기준 완화 (2026-05-25)
+const PASS_CONF_MIN = 0.55;   // 0.70 → 0.55: pass 신뢰도 완화
+const REJECT_EV_MAX = -0.5;   // -0.3 → -0.5: 더 확실한 손실 신호만 즉시 거부
+const REJECT_CONF_MAX = 0.30; // 0.40 → 0.30: confidence 30% 미만만 즉시 거부 (나머지는 Claude escalate)
 
 function buildSymbolBlocks(inputs: BatchSymbolInput[]): string {
   return inputs.map((input, idx) => {

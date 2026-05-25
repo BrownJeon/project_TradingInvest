@@ -353,6 +353,13 @@ async function collectCandidates(
         // 재매수 쿨다운 — 흔하므로 로그 생략
         continue;
       }
+      if (sig.side === 'buy' && (style.lossRebuyCooldownMin ?? 0) > 0) {
+        const hasLoss = await hasRecentLossSell(pool, symbol, style.lossRebuyCooldownMin);
+        if (hasLoss) {
+          console.log(`[buy-blocked] ${symbol} 최근 ${style.lossRebuyCooldownMin}분 내 손실 청산 발화 — 재매수 쿨다운 (룰: ${id})`);
+          continue;
+        }
+      }
       if (sig.side === 'sell' && hasRecentSellSubmitted) {
         console.log(`[sell-blocked] ${symbol} 최근 60분 내 매도 시그널 이미 발화됨 (중복 방지, 룰: ${id})`);
         continue;
@@ -384,6 +391,17 @@ async function collectCandidates(
         }
         candidates.push({ ...sig, strategyId: id, quantity: heldQty, amountKRW: heldValue });
       } else {
+        // 매수: 기존 signals 기반 avg entry가 hardStop 이내이면 차단.
+        // stop_loss 가 동일한 avg entry 기준으로 즉시 발동하므로 매수 즉시 손절 루프 방지.
+        const existingAvgEntry = await getAvgEntryPrice(symbol);
+        if (existingAvgEntry != null && style?.hardStopPct != null) {
+          const hardStopThreshold = 1 - (style.hardStopPct / 100);
+          if (ticker.price < existingAvgEntry * hardStopThreshold) {
+            const lossPct = ((ticker.price - existingAvgEntry) / existingAvgEntry * 100).toFixed(2);
+            console.log(`[buy-blocked] ${symbol} avg entry ${Math.round(existingAvgEntry).toLocaleString('ko-KR')} 대비 현재가 ${lossPct}% (hardStop ${style.hardStopPct}% 이내) — 매수 즉시 손절 방지`);
+            continue;
+          }
+        }
         candidates.push({ ...sig, strategyId: id });
       }
     }
@@ -447,6 +465,28 @@ async function getAvgEntryPrice(symbol: string): Promise<number | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * 최근 cooldownMin 분 내 손실 청산(scenario_exit: stop_loss/atr_stop/time_expiry_soft) 발화 여부.
+ * true 이면 동일 심볼 재매수 차단 — 손실 → 즉시 재매수 → 재손실 루프(예: APT 19회) 봉쇄.
+ */
+async function hasRecentLossSell(
+  pool: ReturnType<typeof getPool>,
+  symbol: string,
+  cooldownMin: number,
+): Promise<boolean> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT COUNT(*) as n FROM signals
+     WHERE strategy_id = 'scenario_exit'
+       AND symbol = ?
+       AND side = 'sell'
+       AND JSON_UNQUOTE(JSON_EXTRACT(indicators, '$.exitKind'))
+           IN ('stop_loss', 'atr_stop', 'time_expiry_soft')
+       AND created_at > DATE_SUB(NOW(), INTERVAL ? MINUTE)`,
+    [symbol, cooldownMin],
+  );
+  return Number((rows[0] as RowDataPacket)?.n ?? 0) > 0;
 }
 
 async function hasRecentSubmittedSell(symbol: string, minutes = RECENT_SELL_DEDUP_MIN): Promise<boolean> {
@@ -604,6 +644,17 @@ async function processStopLossBypass(
     return { executed: 0, remaining: ctx.candidates };
   }
 
+  // 보유 가치 < MIN_SELL_VALUE_KRW 이면 매도 분석 제외.
+  // 코인원 최소 주문 미달로 반복 거절되는 소액 포지션 차단 (e.g. APT 2,471원 루프 방지).
+  const MIN_SELL_VALUE_KRW = 5_000;
+  const holdingValueKRW = ctx.heldQty * ctx.ticker.price;
+  if (holdingValueKRW < MIN_SELL_VALUE_KRW) {
+    console.log(
+      `[scenario-exit-skip] ${ctx.symbol} 보유가치 ${Math.round(holdingValueKRW)}원 < 최소 ${MIN_SELL_VALUE_KRW}원 — 매도 분석 제외`,
+    );
+    return { executed: 0, remaining: ctx.candidates };
+  }
+
   const avgEntry = await getAvgEntryPrice(ctx.symbol);
   const currentPrice = ctx.ticker.price;
   const atr = ctx.summary?.atr14 ?? null;
@@ -611,7 +662,7 @@ async function processStopLossBypass(
   // 진입 사이클 시각 — stop_loss/atr_stop 의 30분 가드 + trailing/time_expiry 의 entryTime 공통 사용.
   const entryTime = await getEarliestEntryTime(ctx.symbol);
   const heldMinutes = entryTime ? (Date.now() - entryTime.getTime()) / 60000 : Infinity;
-  const STOP_LOSS_MIN_HOLD_MIN = 30;  // 추가매수 직후 평단 인하 시간 부여 — 노이즈 즉시 청산 차단
+  const STOP_LOSS_MIN_HOLD_MIN = 60;  // 30→60: 노이즈 즉시 청산 차단 강화 (2026-05-21 Phase 5)
 
   let isStopLoss = false;
   let trigger = '';
@@ -621,23 +672,41 @@ async function processStopLossBypass(
   // 큰 폭락은 vol_guard / KILL_SWITCH 가 백업.
   const stopLossEnabled = heldMinutes >= STOP_LOSS_MIN_HOLD_MIN;
 
-  // 하드 손절 임계: style.hardStopPct (기본 1.5%) — DB override 가능
-  const hardStopThreshold = 1 - (style.hardStopPct / 100);
+  // 손실 청산 최소 임계: 평단 대비 손실이 이 값 미만이면 청산 차단 (수수료 미회수 미세 손실 방지).
+  const minLossRealizePct = style.minLossRealizePct ?? 0.5;
+  const roundTripFeePct = style.roundTripFeePct ?? 0.2;
+  const atrStopMult = style.atrStopMult ?? 2.5;
+
+  // 하드 손절 임계: style.hardStopPct (기본 1.5%) — 수수료 보정 적용 (가격 기준에 fee 반영)
+  const effectiveStopPct = style.hardStopPct - roundTripFeePct;
+  const hardStopThreshold = 1 - (effectiveStopPct / 100);
   if (stopLossEnabled && avgEntry != null && currentPrice < avgEntry * hardStopThreshold) {
     const lossPct = ((currentPrice - avgEntry) / avgEntry) * 100;
-    isStopLoss = true;
-    exitKind = 'stop_loss';
-    trigger = `loss=${lossPct.toFixed(2)}% (entry=${Math.round(avgEntry).toLocaleString('ko-KR')}, current=${Math.round(currentPrice).toLocaleString('ko-KR')}, hardStop=${style.hardStopPct}%)`;
-  } else if (stopLossEnabled && avgEntry != null && atr != null) {
+    // break-even floor: 손실이 minLossRealizePct 미만이면 청산하지 않음
+    if (lossPct > -minLossRealizePct) {
+      console.log(`[stop_loss-skip] ${ctx.symbol} 손실 ${lossPct.toFixed(2)}% > -${minLossRealizePct}% — break-even floor 적용, 청산 보류`);
+    } else {
+      isStopLoss = true;
+      exitKind = 'stop_loss';
+      trigger = `loss=${lossPct.toFixed(2)}% (entry=${Math.round(avgEntry).toLocaleString('ko-KR')}, current=${Math.round(currentPrice).toLocaleString('ko-KR')}, hardStop=${style.hardStopPct}%, fee보정=${roundTripFeePct}%)`;
+    }
+  }
+  if (!isStopLoss && stopLossEnabled && avgEntry != null && atr != null) {
     // ATR 최소값 가드 — 잔잔한 종목(ATR < 진입가 × 0.5%) 의 micro 컷 방지.
     const ATR_MIN_PCT = 0.015;  // 0.5% → 1.5% (2026-05-09): 손절선 -3.0%로 확장, 분봉 노이즈 흡수
     const effectiveAtr = Math.max(atr, avgEntry * ATR_MIN_PCT);
-    const stopLine = avgEntry - effectiveAtr * style.atrStopMult;
+    const stopLine = avgEntry - effectiveAtr * atrStopMult;
     if (currentPrice < stopLine) {
-      isStopLoss = true;
-      exitKind = 'atr_stop';
-      const guarded = effectiveAtr > atr ? ' (가드 적용)' : '';
-      trigger = `ATR stop (entry=${Math.round(avgEntry).toLocaleString('ko-KR')}, atr=${Math.round(effectiveAtr)}${guarded}, mult=${style.atrStopMult}, 손절선=${Math.round(stopLine).toLocaleString('ko-KR')})`;
+      const lossPct = ((currentPrice - avgEntry) / avgEntry) * 100;
+      // break-even floor: 손실이 minLossRealizePct 미만이면 청산하지 않음
+      if (lossPct > -minLossRealizePct) {
+        console.log(`[atr_stop-skip] ${ctx.symbol} ATR stop 발화했으나 손실 ${lossPct.toFixed(2)}% > -${minLossRealizePct}% — break-even floor 적용, 청산 보류`);
+      } else {
+        isStopLoss = true;
+        exitKind = 'atr_stop';
+        const guarded = effectiveAtr > atr ? ' (가드 적용)' : '';
+        trigger = `ATR stop (entry=${Math.round(avgEntry).toLocaleString('ko-KR')}, atr=${Math.round(effectiveAtr)}${guarded}, mult=${atrStopMult}, 손절선=${Math.round(stopLine).toLocaleString('ko-KR')}, loss=${lossPct.toFixed(2)}%)`;
+      }
     }
   }
 
@@ -678,9 +747,15 @@ async function processStopLossBypass(
             ? Math.min(MAX_TRAILING_DRAWDOWN, Math.max(style.trailingDrawdownPct_min ?? style.trailingDrawdownPct, atrBasedDrawdown))
             : style.trailingDrawdownPct;
           if (peakGainPct >= style.trailingActivatePct && drawdownPct >= effectiveDrawdownPct) {
-            isStopLoss = true;
-            exitKind = 'trailing_stop';
-            trigger = `trailing peak=${Math.round(peak).toLocaleString('ko-KR')} (+${peakGainPct.toFixed(2)}%) → drawdown ${drawdownPct.toFixed(2)}% ≥ ${effectiveDrawdownPct.toFixed(2)}%${atrBasedDrawdown != null ? ` (ATR기반: ${atrBasedDrawdown.toFixed(2)}%)` : ''}`;
+            // 수수료 회수 가드: trailing 청산 시 현재가가 수수료 회수 임계 이상이어야 함
+            const feeRecoveryPrice = avgEntry * (1 + roundTripFeePct / 100);
+            if (currentPrice < feeRecoveryPrice) {
+              console.log(`[trailing_stop-skip] ${ctx.symbol} 현재가 ${Math.round(currentPrice).toLocaleString('ko-KR')} < 수수료 회수가 ${Math.round(feeRecoveryPrice).toLocaleString('ko-KR')} (fee=${roundTripFeePct}%) — trailing 청산 보류`);
+            } else {
+              isStopLoss = true;
+              exitKind = 'trailing_stop';
+              trigger = `trailing peak=${Math.round(peak).toLocaleString('ko-KR')} (+${peakGainPct.toFixed(2)}%) → drawdown ${drawdownPct.toFixed(2)}% ≥ ${effectiveDrawdownPct.toFixed(2)}%${atrBasedDrawdown != null ? ` (ATR기반: ${atrBasedDrawdown.toFixed(2)}%)` : ''}`;
+            }
           }
         } else {
           // peak 미확보 시 현재가를 초기 peak로 저장
@@ -704,11 +779,14 @@ async function processStopLossBypass(
     // 3) 시간 만료(soft) — holdingPeriodHours.max 경과 + 현재가 < 진입가 (이익 중이면 그대로 보유)
     if (!isStopLoss && entryTime != null && style.holdingPeriodHours?.max > 0) {
       const heldHours = (Date.now() - entryTime.getTime()) / (60 * 60 * 1000);
-      if (heldHours >= style.holdingPeriodHours.max && currentPrice < avgEntry) {
+      // 수수료 회수 임계 미만이면 청산 (수수료조차 회수 못한 미세 손실이라도 시간 만료 시 정리)
+      // 단, 임계 이상(이익권)이면 보유 유지.
+      const feeRecoveryPrice = avgEntry * (1 + roundTripFeePct / 100);
+      if (heldHours >= style.holdingPeriodHours.max && currentPrice < feeRecoveryPrice) {
         const lossPct = ((currentPrice - avgEntry) / avgEntry) * 100;
         isStopLoss = true;
         exitKind = 'time_expiry_soft';
-        trigger = `시간 만료 ${heldHours.toFixed(1)}h ≥ ${style.holdingPeriodHours.max}h + 손실 ${lossPct.toFixed(2)}% — 청산`;
+        trigger = `시간 만료 ${heldHours.toFixed(1)}h ≥ ${style.holdingPeriodHours.max}h + 수수료 회수 미달 (${lossPct.toFixed(2)}%, fee=${roundTripFeePct}%) — 청산`;
       }
     }
   }
@@ -858,8 +936,8 @@ async function applyFilters(
     });
     if (decision.verdict === 'skip') {
       stabilitySkips++;
-      const reasonKor = decision.reason === 'core_ratio_below_min'
-        ? '코어(BTC+ETH 또는 시총50위) 비율 미달'
+      const reasonKor = decision.reason === 'cash_ratio_below_min'
+        ? '현금 잔고 비율 미달 (과도한 포지션 집중 방지)'
         : decision.reason === 'max_positions_exceeded'
           ? '24h 종목당 매수 한도 초과'
           : (decision.reason ?? '안전성 가드');

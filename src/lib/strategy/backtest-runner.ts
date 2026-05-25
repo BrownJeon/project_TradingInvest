@@ -35,10 +35,10 @@ const BT_CANDLE_SIZE = 200;    // 4h × 200봉 ≈ 33일치
 
 /** 승인 기준 */
 const APPROVAL_CRITERIA = {
-  minWinRate:   45,   // 승률 45% 이상
-  minSharpe:    0.2,  // 샤프지수 0.2 이상
-  maxMdd:      -25,   // MDD -25% 이내 (음수)
-  minTradeCount: 3,   // 최소 거래 3건
+  minWinRate:    40,   // 45 → 40: 소수 샘플 편향 완화 (2026-05-25)
+  minSharpe:    0.1,   // 0.2 → 0.1: 33일 백테스트 기간 보정
+  maxMdd:      -30,   // -25 → -30: MDD 기준 소폭 완화
+  minTradeCount: 2,   // 3 → 2: 4h봉 33일에서 거래 2건 이상이면 유효
 };
 
 // ALWAYS_INCLUDE 제거: BTC/ETH도 백테스트 결과에 따라 판단

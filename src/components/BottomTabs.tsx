@@ -4,11 +4,10 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
 const TABS = [
-  { href: '/',          label: '홈',   icon: '🏠' },
-  { href: '/strategy',  label: '전략', icon: '🎯' },
-  { href: '/chat',      label: '채팅', icon: '💬' },
-  { href: '/analytics', label: '분석', icon: '📈' },
-  { href: '/settings',  label: '설정', icon: '⚙️' },
+  { href: '/',         label: '수익',     icon: '📊' },
+  { href: '/bot',      label: '봇현황',   icon: '🤖' },
+  { href: '/report',   label: '리포트',   icon: '📋' },
+  { href: '/settings', label: '설정',     icon: '⚙️' },
 ] as const;
 
 export function BottomTabs() {
@@ -34,7 +33,7 @@ const styles: Record<string, React.CSSProperties> = {
     height: 'calc(var(--nav-h) + var(--safe-bottom))',
     paddingBottom: 'var(--safe-bottom)',
     background: 'var(--bg2)', borderTop: '1px solid var(--border)',
-    display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)',
+    display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)',
     zIndex: 20,
   },
   btn: {

@@ -16,8 +16,11 @@ const TIER_CORE_LIMIT = 50;        // CoinGecko 시총 1~50 = core
 const TIER_SATELLITE_LIMIT = 200;  // 51~200 = satellite
 const COINGECKO_CACHE_MS = 60 * 60 * 1000; // 1시간 (rate limit 50/min 보호)
 const COINGECKO_TIMEOUT_MS = 8000;
-// BTC/ETH는 시총과 무관하게 항상 core 강제 (안정자산 정의)
-const FORCED_CORE_SYMBOLS = new Set(['KRW-BTC', 'KRW-ETH']);
+// 시총 상위 메이저 코인은 항상 core 강제 (유동성·데이터 충분, 백테스트 미통과 보완)
+const FORCED_CORE_SYMBOLS = new Set([
+  'KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-ADA',
+  'KRW-TRX', 'KRW-DOGE', 'KRW-LINK',
+]);
 
 let _coinGeckoCache: { at: number; tierMap: Map<string, UniverseTier> } | null = null;
 
@@ -61,7 +64,7 @@ async function fetchCoinGeckoTierMap(): Promise<Map<string, UniverseTier>> {
   }
 }
 
-const STABLECOIN_BLACKLIST = new Set(['KRW-USDT', 'KRW-USDC', 'KRW-DAI', 'KRW-TUSD', 'KRW-BUSD']);
+const STABLECOIN_BLACKLIST = new Set(['KRW-USDT', 'KRW-USDC', 'KRW-DAI', 'KRW-TUSD', 'KRW-BUSD', 'KRW-RLUSD']);
 
 const MAJOR_COINS_ALLOWLIST = new Set([
   'KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-ADA',
@@ -103,7 +106,6 @@ export async function refreshUniverse(force = false): Promise<{ refreshed: boole
   const allTickers = await getAllKrwTickers();
   const candidates = allTickers
     .filter(t => !STABLECOIN_BLACKLIST.has(t.symbol))
-    .filter(t => MAJOR_COINS_ALLOWLIST.has(t.symbol))
     .sort((a, b) => (b.quoteVolume24h ?? 0) - (a.quoteVolume24h ?? 0))
     .slice(0, UNIVERSE_CANDIDATE_N);
 
@@ -161,6 +163,32 @@ export async function refreshUniverse(force = false): Promise<{ refreshed: boole
        VALUES (?, 'default', ?, ?, 0, ?, NULL, ?, NULL)`,
       [now, t.symbol, i + 1, i + 1, tier],
     );
+  }
+
+  // 보유 심볼 자동 포함: holdings에서 잔고 있는 코인을 universe에 추가
+  // (engine이 scenario_exit 신호를 생성하려면 universe에 존재해야 함)
+  try {
+    const [heldRows] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT currency FROM holdings
+       WHERE currency != 'KRW' AND balance > 0
+       ORDER BY snapshot_at DESC`,
+    );
+
+    const selectedSymbols = new Set(top20.map(t => t.symbol));
+    for (const row of heldRows as Array<{ currency: string }>) {
+      const sym = `KRW-${row.currency}`;
+      if (selectedSymbols.has(sym)) continue;
+
+      await pool.query(
+        `INSERT INTO symbol_universe (refreshed_at, profile, symbol, rank_pos, score, vol_rank, atr_pct, tier)
+         VALUES (?, 'default', ?, 99, 0, 99, NULL, 'speculative')
+         ON DUPLICATE KEY UPDATE refreshed_at = VALUES(refreshed_at)`,
+        [now, sym],
+      );
+      console.log(`[universe] 보유 심볼 자동 추가: ${sym} (tier=speculative)`);
+    }
+  } catch (e) {
+    console.warn('[universe] holdings 보유 심볼 자동 포함 실패:', e instanceof Error ? e.message : e);
   }
 
   await pool.query(

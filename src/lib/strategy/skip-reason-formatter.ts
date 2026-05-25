@@ -42,8 +42,8 @@ const CATEGORY_LABEL: Record<SkipCategory, { label: string; explain: (a: FormatS
     explain: () => '최근 같은 시장 상태에서 동일 결정 — 재평가 생략 (TTL 내 같은 regime)',
   },
   portfolio_stability: {
-    label: '포트폴리오 안전 가드',
-    explain: () => 'BTC+ETH 코어 비율 미달 또는 종목당 24h 매수 한도 초과로 차단',
+    label: '현금 잔고 부족',
+    explain: () => '매수 후 KRW 현금 비율이 최소 기준 미달 — 과도한 포지션 집중 방지',
   },
   losing_position_block: {
     label: '물타기 차단',

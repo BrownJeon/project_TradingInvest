@@ -1,5 +1,2 @@
-import { AnalyticsPage } from './AnalyticsPage';
-
-export default function Page() {
-  return <AnalyticsPage />;
-}
+import { redirect } from 'next/navigation';
+export default function Page() { redirect('/report'); }
