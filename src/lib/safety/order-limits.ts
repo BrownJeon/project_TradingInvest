@@ -53,30 +53,33 @@ async function getSymbolLists(): Promise<{ allowed: string[]; blocked: string[] 
     for (const r of rows) {
       try { map[r.key] = JSON.parse(r.value); } catch { /* ignore */ }
     }
-    const allowed = Array.isArray(map['safety_allowed_symbols'])
+    const configAllowed = Array.isArray(map['safety_allowed_symbols'])
       ? (map['safety_allowed_symbols'] as string[]).slice()
       : [];
     const blocked = Array.isArray(map['safety_blocked_symbols'])
       ? (map['safety_blocked_symbols'] as string[])
       : [];
 
-    // 보유 중인 심볼은 자동 허용 (손절/익절 실행 가능해야 함).
-    // allowed가 비어있으면 전체 허용 모드이므로 의미 없지만, 명시적 화이트리스트
-    // 운영 시 손절 차단을 방지하기 위해 보유 심볼을 강제로 추가한다.
-    try {
-      const [heldRows] = await pool.query<RowDataPacket[]>(
-        `SELECT DISTINCT currency FROM holdings
-         WHERE currency != 'KRW' AND balance > 0
-         ORDER BY snapshot_at DESC`,
-      );
-      for (const r of heldRows as Array<{ currency: string }>) {
-        const sym = `KRW-${r.currency}`;
-        if (!blocked.includes(sym) && !allowed.includes(sym)) {
-          allowed.push(sym);
+    // 명시적 화이트리스트가 있을 때만 보유 심볼 자동 추가 (손절/익절 차단 방지).
+    // configAllowed가 비어있으면 전체 허용 모드이므로 holdings를 추가하면 opt-in 모드로
+    // 잘못 전환되어 미보유 심볼 전체가 차단된다 — 추가하지 않는다.
+    const allowed = configAllowed.slice();
+    if (configAllowed.length > 0) {
+      try {
+        const [heldRows] = await pool.query<RowDataPacket[]>(
+          `SELECT DISTINCT currency FROM holdings
+           WHERE currency != 'KRW' AND balance > 0
+           ORDER BY snapshot_at DESC`,
+        );
+        for (const r of heldRows as Array<{ currency: string }>) {
+          const sym = `KRW-${r.currency}`;
+          if (!blocked.includes(sym) && !allowed.includes(sym)) {
+            allowed.push(sym);
+          }
         }
+      } catch (e) {
+        console.warn('[order-limits] holdings 자동 허용 조회 실패:', e instanceof Error ? e.message : e);
       }
-    } catch (e) {
-      console.warn('[order-limits] holdings 자동 허용 조회 실패:', e instanceof Error ? e.message : e);
     }
 
     // 펌프 감지가 임시로 허용한 심볼을 화이트리스트에 OR 합산.

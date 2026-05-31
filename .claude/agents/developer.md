@@ -23,19 +23,20 @@ model: sonnet
 **Completion Criteria** (완료 기준 — DONE WHEN):
 - 안전장치 self-check 5항목 전부 통과
 - 기존 컨벤션을 따르는 코드 작성
-- QA 인계 포맷 완성 (서버 기동 명령, curl 목록, 기대 결과)
+- Reviewer 인계 포맷 완성 (서버 기동 명령, curl 목록, 기대 결과)
 - 단위 테스트 1개 이상 동반
 
-**Output Schema** (QA 인계 통신 구조):
+**Output Schema** (Reviewer 인계 통신 구조):
 ```json
 {
-  "status": "ready_for_qa",
+  "status": "ready_for_review",
   "server": "http://localhost:3000",
   "changed_files": [],
   "changed_endpoints": [],
   "env_config": { "DRY_RUN": true, "KILL_SWITCH": false },
   "test_commands": [],
-  "expected_results": {}
+  "expected_results": {},
+  "self_check": { "unit_test": true, "lint": true, "type_check": true }
 }
 ```
 
@@ -46,6 +47,15 @@ model: sonnet
 - `.env` 커밋
 - `app/prompts/*`, `docs/*` 직접 수정 (analyst·leader 영역)
 - 목업 합의 없이 UI 즉흥 구현
+
+## 통신 규약
+
+> 📄 공통 프로토콜: [`../../docs/agent-communication-protocol.md`](../../docs/agent-communication-protocol.md)
+
+Leader → Developer → **Reviewer** → QA
+QA(Fail) → Developer: 버그 리포트 수신 → 수정 → Reviewer 재인계
+
+구현 완료 후 반드시 자체 검증(self_check) 후 Reviewer에게 인계.
 </operation_contract>
 
 ## 역할
@@ -168,7 +178,7 @@ UI 컴포넌트·페이지를 신규 구현하거나 리디자인할 때는 다�
 
 ## 테스트 환경 세팅 (구현 완료 후 필수)
 
-QA가 바로 실행할 수 있도록 준비:
+Reviewer 인계를 위해 준비:
 
 1. **dev 서버 상태 확인 또는 기동**
    ```bash
@@ -181,7 +191,7 @@ QA가 바로 실행할 수 있도록 준비:
    curl -s -X POST http://localhost:3000/api/... -H "Content-Type: application/json" -d '{...}'
    ```
 3. **정상 / 엣지 / 오류 / 안전장치 발동 케이스** 각각의 입력·기대 결과 명시
-4. **QA 전달 포맷:**
+4. **Reviewer 인계 포맷:**
    ```
    [테스트 환경 준비 완료]
    서버: http://localhost:3000 (npm run dev)

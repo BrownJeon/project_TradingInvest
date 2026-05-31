@@ -8,7 +8,7 @@ async function getOverrides(): Promise<Record<string, unknown>> {
   try {
     const pool = getPool();
     const [rows] = await pool.query<(RowDataPacket & { key: string; value: string })[]>(
-      "SELECT `key`, value FROM system_config WHERE `key` LIKE 'safety_%' OR `key` LIKE 'strategy_%' OR `key` LIKE 'vol_guard_%' OR `key` LIKE 'asset_profile_%' OR `key` LIKE 'report_trade_%' OR `key` LIKE 'notify_signal_%'",
+      "SELECT `key`, value FROM system_config WHERE `key` LIKE 'safety_%' OR `key` LIKE 'strategy_%' OR `key` LIKE 'vol_guard_%' OR `key` LIKE 'asset_profile_%' OR `key` LIKE 'report_trade_%' OR `key` LIKE 'notify_signal_%' OR `key` LIKE 'alert_%'",
     );
     return Object.fromEntries(rows.map(r => [r.key, JSON.parse(r.value)]));
   } catch {
@@ -86,6 +86,11 @@ export async function GET() {
       autoSubmit: overrides['notify_signal_auto_submit'] !== undefined ? Boolean(overrides['notify_signal_auto_submit']) : true,
       pending:    overrides['notify_signal_pending']    !== undefined ? Boolean(overrides['notify_signal_pending'])    : true,
     },
+    alertSettings: {
+      symbolDropEnabled:     overrides['alert_symbol_drop_enabled']     !== undefined ? Boolean(overrides['alert_symbol_drop_enabled'])     : true,
+      momentumSignalEnabled: overrides['alert_momentum_signal_enabled'] !== undefined ? Boolean(overrides['alert_momentum_signal_enabled']) : true,
+      regimeGateEnabled:     overrides['alert_regime_gate_enabled']     !== undefined ? Boolean(overrides['alert_regime_gate_enabled'])     : true,
+    },
     report: {
       enabled:     overrides['report_trade_enabled']      !== undefined ? Boolean(overrides['report_trade_enabled'])    : false,
       channel:     overrides['report_trade_channel']      !== undefined ? String(overrides['report_trade_channel'])     : 'slack',
@@ -120,6 +125,9 @@ const ALLOWED_PATCH_KEYS: Record<string, string> = {
   cryptoSkipVerify:        'asset_profile_crypto_skip_verify',
   notifySignalAutoSubmit:  'notify_signal_auto_submit',
   notifySignalPending:     'notify_signal_pending',
+  alertSymbolDrop:         'alert_symbol_drop_enabled',
+  alertMomentumSignal:     'alert_momentum_signal_enabled',
+  alertRegimeGate:         'alert_regime_gate_enabled',
   reportEnabled:           'report_trade_enabled',
   reportChannel:           'report_trade_channel',
   reportMode:              'report_trade_mode',

@@ -28,14 +28,37 @@ import { createSignal } from '@/lib/signals/service';
 import { getRouterConfig } from '@/lib/signals/router';
 import { sendAlert } from '@/lib/notify/index';
 
+/** 알람 설정 캐시 (30초 TTL) — system_config 반복 조회 최소화 */
+let _alertCfgCache: { symbolDrop: boolean; momentumSignal: boolean } | null = null;
+let _alertCfgAt = 0;
+async function getAlertConfig(): Promise<{ symbolDrop: boolean; momentumSignal: boolean }> {
+  const now = Date.now();
+  if (_alertCfgCache && now - _alertCfgAt < 30_000) return _alertCfgCache;
+  try {
+    const pool = getPool();
+    const [rows] = await pool.query<(RowDataPacket & { key: string; value: string })[]>(
+      "SELECT `key`, value FROM system_config WHERE `key` IN ('alert_symbol_drop_enabled','alert_momentum_signal_enabled')",
+    );
+    const map = Object.fromEntries(rows.map(r => [r.key, JSON.parse(r.value)]));
+    _alertCfgCache = {
+      symbolDrop:     map['alert_symbol_drop_enabled']     !== undefined ? Boolean(map['alert_symbol_drop_enabled'])     : true,
+      momentumSignal: map['alert_momentum_signal_enabled'] !== undefined ? Boolean(map['alert_momentum_signal_enabled']) : true,
+    };
+    _alertCfgAt = now;
+  } catch {
+    _alertCfgCache = { symbolDrop: true, momentumSignal: true };
+  }
+  return _alertCfgCache;
+}
+
 // ── 감지 상수 ───────────────────────────────────────────────────────────────
 
 const MOMENTUM_VOLUME_RATIO = 3.0;    // 현재 1h 거래량 / 최근 24h 평균 1h 거래량 > 3배
 const MOMENTUM_PRICE_CHG    = 3.0;    // 1h 가격 변화 > +3%
-const MOMENTUM_CANDLES      = 42;     // 7일 × 4h = 42봉
-const MOMENTUM_MIN_WIN_RATE = 50;     // 7일 백테스트 승률 50% 이상
-const MOMENTUM_MAX_MDD      = -15;    // MDD -15% 이내 (단기라 더 엄격)
-const MOMENTUM_MIN_TRADES   = 2;      // 최소 거래 2건
+const MOMENTUM_CANDLES      = 84;     // 14일 × 4h = 84봉 (7일→14일: 거래 샘플 확보)
+const MOMENTUM_MIN_WIN_RATE = 40;     // 50 → 40: 단기 샘플 편향 완화 (2026-05-25)
+const MOMENTUM_MAX_MDD      = -20;    // -15 → -20: 변동성 큰 알트코인 허용
+const MOMENTUM_MIN_TRADES   = 1;      // 2 → 1: 발화빈도 낮은 알트 허용 (손절로 리스크 통제)
 
 /** 중복 신호 방지: 같은 심볼 30분 이내 모멘텀 신호가 있으면 스킵 */
 const MOMENTUM_DEDUP_MIN    = 30;
@@ -324,9 +347,15 @@ export async function createMomentumSignal(
   try {
     const [style, cfg] = await Promise.all([getStyleConfig(), getRouterConfig()]);
 
-    // 기본 주문금액: ORDER_MAX_KRW 환경변수 또는 100_000 KRW 기준으로 50%
-    const orderMaxKrw   = Number(process.env.ORDER_MAX_KRW ?? 100_000);
-    const amountKRW     = Math.round(orderMaxKrw * MOMENTUM_AMOUNT_RATIO);
+    // 주문금액: DB safety_order_max 기준 50% (env 하드코딩 대신 실제 한도 참조)
+    const { getEffectiveOrderMax, getPortfolioTotalKRW } = await import('@/lib/safety/order-limits');
+    let orderMaxKrw = await getEffectiveOrderMax('coinone');
+    if (!Number.isFinite(orderMaxKrw) || orderMaxKrw <= 0) {
+      // Infinity(AUTO 모드)이면 포트폴리오의 5% 사용
+      const total = await getPortfolioTotalKRW().catch(() => 1_000_000);
+      orderMaxKrw = Math.floor(total * 0.05);
+    }
+    const amountKRW = Math.max(10_000, Math.round(orderMaxKrw * MOMENTUM_AMOUNT_RATIO));
     const strategyLabel = bt.bestStrategy.replace('-v1', '');
 
     const reasoning = [
@@ -524,12 +553,17 @@ export async function runMomentumDetect(): Promise<MomentumDetectReport> {
     });
   }
 
-  // 매도 신호가 있으면 즉시 알림
+  // 매도 신호가 있으면 즉시 알림 (설정에서 심볼 하락 감지 ON인 경우만)
   if (sellEntries.length > 0) {
-    const sellLines = sellEntries.map(e =>
-      `${e.signal.symbol.replace('KRW-','')}  ${e.signal.priceChangePct.toFixed(1)}% | 거래량 ${e.signal.volumeRatio.toFixed(1)}배\n→ ${e.reason}`,
-    ).join('\n\n');
-    sendAlert('warning', `⚠️ 보유 종목 급락 감지 (${sellEntries.length}개)`, `<b>── 급락 종목 ──</b>\n${sellLines}`);
+    const alertCfg = await getAlertConfig();
+    if (alertCfg.symbolDrop) {
+      const sellLines = sellEntries.map(e =>
+        `${e.signal.symbol.replace('KRW-','')}  ${e.signal.priceChangePct.toFixed(1)}% | 거래량 ${e.signal.volumeRatio.toFixed(1)}배\n→ ${e.reason}`,
+      ).join('\n\n');
+      sendAlert('warning', `⚠️ 보유 종목 급락 감지 (${sellEntries.length}개)`, `<b>── 급락 종목 ──</b>\n${sellLines}`);
+    } else {
+      console.log(`[momentum-detector] 심볼 하락 감지 알람 OFF — 발송 생략 (${sellEntries.length}개)`);
+    }
   }
 
   if (momentumSignals.length === 0) {
@@ -583,7 +617,12 @@ export async function runMomentumDetect(): Promise<MomentumDetectReport> {
   }
 
   if (bodyParts.length > 0) {
-    sendAlert('info', `모멘텀 진입 신호 (${enteredCount}개)`, bodyParts.join('\n\n'));
+    const alertCfg = await getAlertConfig();
+    if (alertCfg.momentumSignal) {
+      sendAlert('info', `모멘텀 진입 신호 (${enteredCount}개)`, bodyParts.join('\n\n'));
+    } else {
+      console.log(`[momentum-detector] 모멘텀 진입 신호 알람 OFF — 발송 생략`);
+    }
   }
 
   console.log(`[momentum-detector] 완료: buy detected=${momentumSignals.length} entered=${enteredCount} | sell detected=${sellSignals.length} entered=${sellEnteredCount}`);

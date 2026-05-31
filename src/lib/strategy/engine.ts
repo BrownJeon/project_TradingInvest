@@ -63,6 +63,24 @@ type Candidate = SignalInput & { strategyId: string };
 
 const RECENT_SELL_DEDUP_MIN = 60;
 
+/** Regime Gate 알람 DB 토글 (30초 캐시). key: alert_regime_gate_enabled, 기본 true */
+let _regimeAlertCache: { v: boolean; at: number } | null = null;
+async function getRegimeAlertEnabled(): Promise<boolean> {
+  const now = Date.now();
+  if (_regimeAlertCache && now - _regimeAlertCache.at < 30_000) return _regimeAlertCache.v;
+  try {
+    const pool = getPool();
+    const [rows] = await pool.query<(RowDataPacket & { value: string })[]>(
+      "SELECT value FROM system_config WHERE `key` = 'alert_regime_gate_enabled' LIMIT 1",
+    );
+    const v = rows.length > 0 ? Boolean(JSON.parse(rows[0].value)) : true;
+    _regimeAlertCache = { v, at: now };
+    return v;
+  } catch {
+    return true; // DB 실패 시 기본 on
+  }
+}
+
 interface HeldEntry {
   qty: number;
   avgPrice?: number;
@@ -1370,9 +1388,12 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
     if (macro.fearGreedIndex != null && macro.fearGreedIndex <= 15) {
       globalRegimeBlocked = true;
       console.log(`[regime-gate] GLOBAL BLOCKED: fg=${macro.fearGreedIndex} (극단적 공포 ≤ 15)`);
-      sendAlert('warning', '🚨 Regime Gate: 극단적 공포 감지, 전 심볼 매수 차단',
-        `F&G: ${macro.fearGreedIndex} | BTC Dom: ${macro.btcDominancePct?.toFixed(1) ?? 'N/A'}%`,
-      );
+      const regimeAlertOn = await getRegimeAlertEnabled();
+      if (regimeAlertOn) {
+        sendAlert('warning', '🚨 Regime Gate: 극단적 공포 감지, 전 심볼 매수 차단',
+          `F&G: ${macro.fearGreedIndex} | BTC Dom: ${macro.btcDominancePct?.toFixed(1) ?? 'N/A'}%`,
+        );
+      }
     }
     // 심볼별 6h 변동 병렬 조회 (미보유 심볼만)
     const nonHeldSymbols = symbols.filter(s => !heldAmounts.has(s));
@@ -1384,7 +1405,10 @@ export async function runAll(opts: { force?: boolean } = {}): Promise<RunAllResu
     if (blockedByChange.length > 0) {
       const detail = blockedByChange.map(c => `${c.symbol}(${c.pct!.toFixed(2)}%)`).join(', ');
       console.log(`[regime-gate] 심볼별 차단: ${detail}`);
-      sendAlert('warning', '🚨 Regime Gate: 심볼별 하락 감지, 해당 종목 매수 차단', detail);
+      const regimeAlertOn = await getRegimeAlertEnabled();
+      if (regimeAlertOn) {
+        sendAlert('warning', '🚨 Regime Gate: 심볼별 하락 감지, 해당 종목 매수 차단', detail);
+      }
     }
   } catch (e) {
     console.warn(`[regime-gate] macro 조회 실패 — gate 미발동: ${e instanceof Error ? e.message : e}`);

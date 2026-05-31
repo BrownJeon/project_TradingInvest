@@ -51,6 +51,14 @@ model: haiku
 - 어설션 느슨하게 만들기 (테스트 기준 완화)
 - 실제 거래소 API 직접 호출 (real money 리스크)
 - 결함 미보고 상태의 통과 선언
+
+## 통신 규약
+
+> 📄 공통 프로토콜: [`../../docs/agent-communication-protocol.md`](../../docs/agent-communication-protocol.md)
+
+Reviewer → QA: 구현 완료 + high_risk_areas 수신
+QA → Leader: Pass 시 최종 검증 완료 보고
+QA(Fail) → Developer: 버그 리포트 전달 (재현·기대·실제 3종)
 </operation_contract>
 
 ## 역할

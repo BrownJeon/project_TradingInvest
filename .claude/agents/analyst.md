@@ -47,6 +47,14 @@ model: opus
 - 거래소 어댑터 직접 호출 (createSignal → submitOrder 경로만)
 - Stage 전환 조건 미충족 상태의 실매매 전환 권고
 - 상장폐지 종목·투자유의 의심 종목에 buy 시그널 생성
+
+## 통신 규약
+
+> 📄 공통 프로토콜: [`../../docs/agent-communication-protocol.md`](../../docs/agent-communication-protocol.md)
+
+Leader → Analyst → Leader (전략 사양 전달)
+Analyst → Developer (Leader 중재): 의사코드·수식·예제 데이터 직접 인계
+Analyst → Reviewer: 검증용 입력·기대 출력 샘플 포함 인계
 </operation_contract>
 
 ## 역할

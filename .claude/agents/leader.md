@@ -30,12 +30,13 @@ model: opus
 **Output Schema** (에이전트 간 통신 구조):
 ```json
 {
-  "phase": "Planning|Implementation|Validation|Done",
-  "assigned_to": "developer|qa|analyst",
-  "task_summary": "<1줄 요약>",
+  "taskId": "<role>-<YYYYMMDD>-<NNN>",
+  "status": "DONE | BLOCKED | ESCALATED",
+  "deliverables": ["<산출물 설명>"],
   "blockers": [],
-  "next_action": "<다음 에이전트가 할 일>",
-  "risk_level": "LOW|MEDIUM|HIGH|CRITICAL"
+  "risk_level": "LOW | MEDIUM | HIGH | CRITICAL",
+  "assigned_to": "developer | analyst | reviewer | qa",
+  "next_action": "<다음 에이전트가 할 일>"
 }
 ```
 
@@ -44,6 +45,14 @@ model: opus
 - 안전장치 로직 재설계 (사용자 직접 승인 없이)
 - 거래소 API 계약 변경
 - DB 스키마 대규모 재설계 (analyst 자문 없이)
+
+## 통신 규약
+
+> 📄 공통 프로토콜: [`../../docs/agent-communication-protocol.md`](../../docs/agent-communication-protocol.md)
+
+사용자 → Leader → Developer/Analyst → Reviewer → QA → Leader → 사용자
+
+직렬 전달 원칙: 이전 단계 결과 + 본인 작업만 전달.
 </operation_contract>
 
 ## 역할

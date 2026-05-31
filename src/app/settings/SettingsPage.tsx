@@ -31,6 +31,12 @@ interface NotifySignalData {
   pending: boolean;
 }
 
+interface AlertSettingsData {
+  symbolDropEnabled: boolean;
+  momentumSignalEnabled: boolean;
+  regimeGateEnabled: boolean;
+}
+
 interface ReportData {
   enabled: boolean;
   channel: 'slack' | 'telegram' | 'both' | 'none';
@@ -94,6 +100,7 @@ function ToggleRow({ label, sub, checked, onChange, danger, borderBottom = true 
 export function SettingsPage() {
   const [safety, setSafety]             = useState<SafetyData | null>(null);
   const [notifySignal, setNotifySignal] = useState<NotifySignalData>({ autoSubmit: true, pending: true });
+  const [alertSettings, setAlertSettings] = useState<AlertSettingsData>({ symbolDropEnabled: true, momentumSignalEnabled: true, regimeGateEnabled: true });
   const [report, setReport]             = useState<ReportData | null>(null);
   const [strategies, setStrategies]     = useState<StrategyItem[]>([]);
   const [loading, setLoading]           = useState(true);
@@ -125,6 +132,7 @@ export function SettingsPage() {
           volGuardPanicPct: s.volGuardPanicPct,
         });
         if (safetyData.notifySignal) setNotifySignal(safetyData.notifySignal as NotifySignalData);
+        if (safetyData.alertSettings) setAlertSettings(safetyData.alertSettings as AlertSettingsData);
         if (safetyData.report) setReport(safetyData.report as ReportData);
       }
       if (stratData.ok) setStrategies(stratData.strategies);
@@ -159,6 +167,9 @@ export function SettingsPage() {
             analystEnabled: true,
             notifySignalAutoSubmit: notifySignal.autoSubmit,
             notifySignalPending: notifySignal.pending,
+            alertSymbolDrop: alertSettings.symbolDropEnabled,
+            alertMomentumSignal: alertSettings.momentumSignalEnabled,
+            alertRegimeGate: alertSettings.regimeGateEnabled,
             ...(report ? {
               reportEnabled: report.enabled, reportChannel: report.channel,
               reportMode: report.mode, reportIntervalMin: report.intervalMin,
@@ -178,7 +189,7 @@ export function SettingsPage() {
       setIsDirty(false);
       setTimeout(() => setSaveState('idle'), 2000);
     } catch { setSaveState('idle'); }
-  }, [safety, notifySignal, report, strategies]);
+  }, [safety, notifySignal, alertSettings, report, strategies]);
 
   if (loading) return <div style={{ textAlign: 'center', padding: 48, color: 'var(--muted)' }}>불러오는 중…</div>;
 
@@ -328,7 +339,10 @@ export function SettingsPage() {
       <NotifyChannelSection />
       <div style={sx.card}>
         <ToggleRow label="체결 알람" sub="시그널 자동 주문 체결 시 알람 발송" checked={notifySignal.autoSubmit} onChange={v => { setNotifySignal(s => ({ ...s, autoSubmit: v })); setIsDirty(true); }} />
-        <ToggleRow label="승인 요청 알람" sub="수동 승인 필요 시그널 발생 시 알람 발송" checked={notifySignal.pending} onChange={v => { setNotifySignal(s => ({ ...s, pending: v })); setIsDirty(true); }} borderBottom={false} />
+        <ToggleRow label="승인 요청 알람" sub="수동 승인 필요 시그널 발생 시 알람 발송" checked={notifySignal.pending} onChange={v => { setNotifySignal(s => ({ ...s, pending: v })); setIsDirty(true); }} />
+        <ToggleRow label="심볼 하락 감지" sub="보유 종목 급락(거래량 급증 + 가격 하락) 발생 시 경고 알람" checked={alertSettings.symbolDropEnabled} onChange={v => { setAlertSettings(s => ({ ...s, symbolDropEnabled: v })); setIsDirty(true); }} />
+        <ToggleRow label="모멘텀 진입 신호" sub="거래량 급증 + 가격 상승 감지 및 백테스트 통과 시 알람" checked={alertSettings.momentumSignalEnabled} onChange={v => { setAlertSettings(s => ({ ...s, momentumSignalEnabled: v })); setIsDirty(true); }} />
+        <ToggleRow label="시장 하락장 경고" sub="6h 급락 종목·극단적 공포(F&G≤15) 감지 시 매수 차단 알람 (Regime Gate)" checked={alertSettings.regimeGateEnabled} onChange={v => { setAlertSettings(s => ({ ...s, regimeGateEnabled: v })); setIsDirty(true); }} borderBottom={false} />
       </div>
 
       {report && (
