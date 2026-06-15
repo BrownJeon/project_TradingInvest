@@ -8,7 +8,7 @@ async function getOverrides(): Promise<Record<string, unknown>> {
   try {
     const pool = getPool();
     const [rows] = await pool.query<(RowDataPacket & { key: string; value: string })[]>(
-      "SELECT `key`, value FROM system_config WHERE `key` LIKE 'safety_%' OR `key` LIKE 'strategy_%' OR `key` LIKE 'vol_guard_%' OR `key` LIKE 'asset_profile_%' OR `key` LIKE 'report_trade_%' OR `key` LIKE 'notify_signal_%' OR `key` LIKE 'alert_%'",
+      "SELECT `key`, value FROM system_config WHERE `key` LIKE 'safety_%' OR `key` LIKE 'strategy_%' OR `key` LIKE 'vol_guard_%' OR `key` LIKE 'asset_profile_%' OR `key` LIKE 'report_trade_%' OR `key` LIKE 'notify_%' OR `key` LIKE 'alert_%'",
     );
     return Object.fromEntries(rows.map(r => [r.key, JSON.parse(r.value)]));
   } catch {
@@ -82,6 +82,7 @@ export async function GET() {
       dailyOrderMaxCoinoneKRW: process.env.DAILY_ORDER_MAX_COINONE_KRW ? Number(process.env.DAILY_ORDER_MAX_COINONE_KRW) : null,
       cryptoSkipVerify,
     },
+    notifyGlobalEnabled: overrides['notify_global_enabled'] !== undefined ? Boolean(overrides['notify_global_enabled']) : true,
     notifySignal: {
       autoSubmit: overrides['notify_signal_auto_submit'] !== undefined ? Boolean(overrides['notify_signal_auto_submit']) : true,
       pending:    overrides['notify_signal_pending']    !== undefined ? Boolean(overrides['notify_signal_pending'])    : true,
@@ -123,6 +124,7 @@ const ALLOWED_PATCH_KEYS: Record<string, string> = {
   volGuardBlockPct:        'vol_guard_block_pct',
   volGuardPanicPct:        'vol_guard_panic_pct',
   cryptoSkipVerify:        'asset_profile_crypto_skip_verify',
+  notifyGlobalEnabled:     'notify_global_enabled',
   notifySignalAutoSubmit:  'notify_signal_auto_submit',
   notifySignalPending:     'notify_signal_pending',
   alertSymbolDrop:         'alert_symbol_drop_enabled',
