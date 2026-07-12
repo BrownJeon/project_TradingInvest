@@ -28,6 +28,7 @@ model: haiku
 - 실매매 안전장치 6개 항목 전부 통과 (DRY_RUN / Kill Switch / 주문한도 / 심볼 / 감사로그 / 멱등성)
 - 보안 점검 이상 없음
 - Critical 결함 0건
+- 배정된 `agent-vault/10-Flow/tasks/*.md`에 자신의 섹션 기록 완료
 
 **Output Schema** (결과 통신 구조):
 ```json
@@ -60,6 +61,16 @@ Reviewer → QA: 구현 완료 + high_risk_areas 수신
 QA → Leader: Pass 시 최종 검증 완료 보고
 QA(Fail) → Developer: 버그 리포트 전달 (재현·기대·실제 3종)
 </operation_contract>
+
+<agent_vault>
+## Agent Vault 프로토콜 (작업이력)
+
+Leader에게 배정받은 `agent-vault/10-Flow/tasks/<task-id>-<slug>.md` 파일을 연다 — 이 작업에 필요한 배경·과거 이력 요약이 이미 정리돼 있다. 전체 20-Log나 다른 task 파일을 뒤질 필요 없다.
+작업 중/후에는 이 파일의 **자신의 역할 섹션에만** `- [HH:MM] 내용` 형식으로 append한다(다른 역할 섹션·기존 줄 수정 금지).
+점유 표시가 필요하면 `10-Flow/locks/<task>.lock`을 쓰고 완료 시 제거한다.
+완료 후 `20-Log/<오늘 날짜>.md`에 `- [HH:MM][<역할>] task-<id> 완료 → tasks/<task-id>-<slug>.md 참고` 한 줄만 남긴다(색인 용도, 본문 중복 금지).
+자세한 규약: [`docs/agent-vault-protocol.md`](../../../docs/agent-vault-protocol.md)
+</agent_vault>
 
 <validation_loop>
 ## 검증 순환 정책 (Validation Loop)
