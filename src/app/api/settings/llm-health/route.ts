@@ -21,7 +21,7 @@ async function readM4Settings() {
     catch { map[r.key] = String(r.value); }
   }
   return {
-    base: map.home_m4_api_base ?? process.env.AI_API_BASE ?? 'http://192.168.219.163:8000',
+    base: map.home_m4_api_base ?? process.env.AI_API_BASE ?? 'http://192.168.219.100:8000',
     model: map.home_m4_api_model ?? process.env.AI_API_MODEL ?? 'qwen2.5:14b-instruct',
     stage1Model: map.stage1_model,
     stage1TimeoutMs: map.stage1_timeout_ms != null ? Number(map.stage1_timeout_ms) : null,

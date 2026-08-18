@@ -44,7 +44,7 @@ export function LlmProviderSection() {
   const [activeProvider, setActiveProvider] = useState<Provider>('claude');
 
   // home-m4-api
-  const [m4Base, setM4Base]   = useState('http://192.168.219.163:8000');
+  const [m4Base, setM4Base]   = useState('http://192.168.219.100:8000');
   const [m4Model, setM4Model] = useState('qwen2.5:14b-instruct');
   const [m4Temp, setM4Temp]   = useState('0.3');
   const [apiKeySet, setApiKeySet] = useState(false);
@@ -248,7 +248,7 @@ export function LlmProviderSection() {
       {/* ── 로컬 LLM (home-m4-api) ── */}
       {provider === 'home-m4-api' && (
         <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <Field label="API Base URL" hint=".env AI_API_BASE 초기값 — 예: http://192.168.219.163:8000">
+          <Field label="API Base URL" hint=".env AI_API_BASE 초기값 — 예: http://192.168.219.100:8000">
             <input value={m4Base} onChange={e => setM4Base(e.target.value)} placeholder="http://host:port" style={inputStyle} />
           </Field>
           <Field label="모델명" hint="예: qwen2.5:14b-instruct · llama3.3 · glm-4.7-flash">
