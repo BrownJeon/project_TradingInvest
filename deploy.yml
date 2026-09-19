@@ -36,10 +36,9 @@ runtime:
 
 build:
   install: npm ci --no-audit --no-fund
-  # @prisma/client 에 postinstall 이 없으므로 generate 를 명시한다.
-  # ⚠️ generate 는 구 스키마로 돌고도 성공 메시지를 내는 경우가 있다 —
-  #    배포 후 신규 모델이 클라이언트에 있는지 grep 으로 확인할 것 (docs/deploy-order.md §4).
-  command: node node_modules/.bin/prisma generate && node node_modules/next/dist/bin/next build
+  # ⚠️ 이 프로젝트는 Prisma 를 쓰지 않는다 — DB 접근은 mysql2 직결이다
+  #    (2026-09-19 첫 컷오버에서 `prisma generate` 를 넣었다가 .bin/prisma 가 없어 build_failed).
+  command: node node_modules/next/dist/bin/next build
 
 shared:
   - .env
@@ -51,10 +50,9 @@ health:
   # ⚠️ 이 라우트가 degraded 상태에서도 200 을 주면 깨진 상태가 정상으로 판정된다.
   #    배포 후 대시보드 화면과 안전장치 상태를 사람이 직접 확인한다.
 
-# 운영 DB 를 개발과 공유한다. prisma migrate dev 는 개발 전용(대화형·리셋 가능)이라
-# 여기에 적지 않는다. 비워 두면 --with-migrate 를 deploy.sh 가 거부한다 — 의도된 상태다.
 # migrate:
-#   command: node node_modules/.bin/prisma migrate deploy
-#   requires_approval: true
+#   Prisma 를 쓰지 않으므로 마이그레이션 도구가 없다(DB 접근은 mysql2 직결).
+#   스키마 변경은 수동 SQL 이며, 운영 DB 를 개발과 공유하므로 더욱 조심해야 한다.
+#   비워 두면 --with-migrate 를 deploy.sh 가 거부한다 — 의도된 상태다.
 
 keep_releases: 5
